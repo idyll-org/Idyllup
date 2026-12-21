@@ -1,0 +1,49 @@
+[workspace]
+
+[package]
+name = "idyllup"
+version = "0.1.0"
+edition = "2024"
+description = "Installs and updates the Idyll toolchain"
+
+# The shared installer: where things go, how a release is fetched, and how the
+# `bin` directory joins the PATH. Nothing here depends on an Idyll crate -- this
+# has to work before Idyll is installed at all.
+[lib]
+name = "idyllup"
+path = "src/lib.rs"
+
+# The toolchain manager, as `rustup` is to `cargo` -- and the thing people
+# download: run from anywhere it installs itself and then the toolchain, so
+# there is no separate bootstrap program, exactly as `rustup-init` *is* rustup.
+[[bin]]
+name = "idyllup"
+path = "src/bin/idyllup.rs"
+
+
+# `idyllup tui`. A small terminal UI crate, so nothing new to
+# the targets a release builds for.
+[dependencies]
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+
+# `idyllup vscode` stops the editor's command, and what it started, as one:
+# on Unix as a process group, and on Ctrl-C; on Windows as a job object.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

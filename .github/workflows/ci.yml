@@ -1,0 +1,51 @@
+# Every push and pull request: formatting, clippy and the tests, on each
+# system idyllup runs on. Windows is where path handling and the installer
+# differ most; macOS is where `bin` and the PATH are a shell profile's again.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup update stable && rustup component add rustfmt clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test
+
+      # The init script is what `curl ... | sh` runs: it must at least parse
+      # and answer --help without fetching anything.
+      - name: idyllup-init.sh --help
+        if: runner.os != 'Windows'
+        run: sh scripts/idyllup-init.sh --help

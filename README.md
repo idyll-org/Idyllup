@@ -1,0 +1,113 @@
+# idyllup
+
+`idyllup` installs and updates [Idyll](https://github.com/idyll-org/Idyll):
+the `idyll` toolchain, its tools, and the runtimes Idyll runs programs on. It
+is to `idyll` what `rustup` is to `cargo`: `idyll` builds packages and knows
+nothing about installing itself; `idyllup` looks after which versions you
+have, and where.
+
+## AI disclosure
+
+idyllup is written with AI coding agents: Anthropic's Claude, through Claude
+Code. Most of the code, the tests, the documentation and the commit messages in
+this repository were written by an agent, under the direction of the project's
+author, who decides the design and what goes in. Read it, and rely on it, with
+that in mind.
+
+## Install
+
+**Windows** — download `idyllup-x86_64.exe` from the
+[latest release](https://github.com/idyll-org/Idyllup/releases/latest) and run
+it. (Take `idyllup-aarch64.exe` on an ARM machine.)
+
+**macOS, Linux and Android (Termux)**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idyll-org/Idyllup/main/scripts/idyllup-init.sh | sh
+```
+
+`sh -s -- --bundle` after the pipe installs every tool at once, and
+`--no-modify-path` leaves your shell profiles alone. Either way you get
+`idyll` and `idyllup` in `~/.idyll/bin`, added to your `PATH` by a line in
+each shell profile that sources `~/.idyll/env` (on Windows, the user's `PATH`
+in the registry). Open a new terminal afterwards.
+
+## Using it
+
+```sh
+idyllup install              # the latest Idyll
+idyllup install nightly      # or a channel: stable, nightly or edge
+idyllup update               # bring everything, and idyllup itself, up to date
+idyllup default nightly      # follow the nightly builds from now on
+idyllup list                 # every toolchain installed
+idyllup remove idyll <tc>    # take one away
+idyllup show                 # what is installed, and where
+idyllup vscode               # Idyll's VS Code extension, and the server it runs
+idyllup tui                  # all of it, in a window
+idyllup uninstall            # remove what idyllup put in place, and the PATH entry
+```
+
+Toolchains are kept side by side: `install` keeps the default it replaces
+beside the new one, `update` replaces it, and `default` picks which one is
+on the `PATH`. Channels are `stable` (the newest release with a version),
+`nightly` (master, each night) and `edge` (master, each time it moves).
+
+| tool        | from               | what it is                                         |
+| ----------- | ------------------ | -------------------------------------------------- |
+| `idyll`     | `idyll-org/Idyll`  | the language: compiler, build tool, language server |
+| `idyll-fmt` | `idyll-org/Idyll`  | the formatter on its own (not yet published)        |
+| `glade`     | `idyll-org/Glade`  | a runtime Idyll runs programs on (not yet published) |
+| `silo`      | `idyll-org/Silo`   | the native runtime release builds use (not yet published) |
+| `idyllup`   | `idyll-org/Idyllup`| this installer, updated on its own                 |
+
+`idyllup install bundle` installs Idyll and the tools of its release in one
+step; a tool no release publishes yet is passed over, and said to be.
+
+## Runtimes
+
+An Idyll release archive carries a `requires` file naming the runtime builds
+it needs, one per line, any line for a runtime being enough for that runtime:
+
+```text
+glade nightly 2026-12-21     a nightly glade, built that day or later
+silo 0.1.0                   a stable silo, 0.1.0 or later
+```
+
+When no installed build meets it, `idyllup` installs one from that runtime's
+releases (`<runtime>-<target>.tar.gz`, `.zip` on Windows, holding the
+executable `<runtime>`), beside the default rather than in its place, and
+writes beside the `idyll` it installed a link file per runtime,
+`idyll.<runtime>`, holding the path of the runtime's executable to run. A
+runtime that no release publishes yet is said, and Idyll is installed without
+it; a name in `requires` that is no runtime idyllup knows is said, and left
+to you.
+
+## The home
+
+Everything goes in `~/.idyll`, or `$IDYLL_HOME`, the same directory `idyll`
+keeps its own things in:
+
+```text
+~/.idyll/
+  bin/          on the PATH: idyllup, and each tool's default toolchain
+  env           the PATH line shell profiles source
+  toolchains/   every toolchain installed, by tool and name
+  git/ cache/ std/ learn/ src/     idyll's own, which idyllup leaves alone
+```
+
+`idyllup uninstall` takes away only what it put there, and leaves what `idyll`
+keeps (fetched dependencies, the compiled standard library, a learner's
+progress). It works with an `idyll` built from source by Idyll's
+`scripts/install.sh`, which installs into the same `bin` and writes the same
+`env` file: such an `idyll` is listed as `legacy` until a release takes its
+place.
+
+## Building
+
+```sh
+cargo build --release
+cargo test
+```
+
+idyllup depends on no Idyll crate, and downloads through `curl` and `tar`,
+which ship with macOS, essentially every Linux, and Windows 10 1803 and later.

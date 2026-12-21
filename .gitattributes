@@ -1,0 +1,3 @@
+# A shell script with `\r\n` is one sh cannot run: each line ends in a `\r`
+# it takes for part of the command.
+*.sh text eol=lf
