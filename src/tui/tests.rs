@@ -1067,11 +1067,11 @@ fn every_tool_is_listed_and_the_bundle_above_them() {
     }
     assert!(text.contains("everything at once"), "{text}");
     assert!(text.contains(&lang::bundle_names()), "{text}");
-    // The formatter and the runtimes no release publishes yet are said to
-    // be that.
+    // The formatter, which no release publishes yet, is said to be that;
+    // the runtimes, published from their own repositories, are not.
     assert!(app.rows.contains(&Row::NotYet(Lang::IdyllFmt)));
-    assert!(app.rows.contains(&Row::NotYet(Lang::Glade)));
-    assert!(app.rows.contains(&Row::NotYet(Lang::Silo)));
+    assert!(!app.rows.contains(&Row::NotYet(Lang::Glade)));
+    assert!(!app.rows.contains(&Row::NotYet(Lang::Silo)));
     assert!(text.contains("not yet available: `idyll fmt`"), "{text}");
     // Nothing installed: the selection starts on idyll's line.
     assert!(matches!(

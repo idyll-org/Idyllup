@@ -56,8 +56,8 @@ on the `PATH`. Channels are `stable` (the newest release with a version),
 | ----------- | ------------------ | -------------------------------------------------- |
 | `idyll`     | `idyll-org/Idyll`  | the language: compiler, build tool, language server |
 | `idyll-fmt` | `idyll-org/Idyll`  | the formatter on its own (not yet published)        |
-| `glade`     | `idyll-org/Glade`  | a runtime Idyll runs programs on (not yet published) |
-| `silo`      | `idyll-org/Silo`   | the native runtime release builds use (not yet published) |
+| `glade`     | `idyll-org/Glade`  | the runtime Idyll runs programs on: bytecode and a JIT |
+| `silo`      | `idyll-org/Silo`   | the native runtime release builds use              |
 | `idyllup`   | `idyll-org/Idyllup`| this installer, updated on its own                 |
 
 `idyllup install bundle` installs Idyll and the tools of its release in one
@@ -65,22 +65,40 @@ step; a tool no release publishes yet is passed over, and said to be.
 
 ## Runtimes
 
+Idyll programs run on two runtimes, each released from a repository of its
+own: Glade (`glade`, idyll-org/Glade), which the REPL and debug builds run
+on, and Silo (`silo`, idyll-org/Silo), which release builds are compiled
+with. Each publishes a nightly under the tag `nightly`, named
+`nightly <day> <commit>` as Idyll's is, with one archive per target,
+`glade-<target>.tar.gz` and `silo-<target>.tar.gz` (`.zip` on Windows),
+each holding the one executable.
+
 An Idyll release archive carries a `requires` file naming the runtime builds
 it needs, one per line, any line for a runtime being enough for that runtime:
 
 ```text
 glade nightly 2026-12-21     a nightly glade, built that day or later
-silo 0.1.0                   a stable silo, 0.1.0 or later
+silo nightly 2026-12-21      a nightly silo, built that day or later
+silo 0.1.0                   (or) a stable silo, 0.1.0 or later
 ```
 
-When no installed build meets it, `idyllup` installs one from that runtime's
-releases (`<runtime>-<target>.tar.gz`, `.zip` on Windows, holding the
-executable `<runtime>`), beside the default rather than in its place, and
-writes beside the `idyll` it installed a link file per runtime,
-`idyll.<runtime>`, holding the path of the runtime's executable to run. A
-runtime that no release publishes yet is said, and Idyll is installed without
-it; a name in `requires` that is no runtime idyllup knows is said, and left
-to you.
+Installing an Idyll installs what its `requires` names: for each runtime, a
+build already installed that meets it, or else the newest of the runtime's
+channel if that meets it, or else its newest nightly. A runtime installed
+this way goes beside the default rather than in its place, and becomes the
+default only where there was none. If no release of a runtime meets what the
+Idyll needs, the Idyll is not installed, as it could not run its programs; a
+name in `requires` that is no runtime idyllup knows is said, and left to you.
+
+`idyll` finds its runtimes beside itself. idyllup writes, beside every
+`idyll` it installs (in `bin` and under `toolchains/`), a link file per
+runtime, `idyll.glade` and `idyll.silo`, whose first line is the absolute
+path of the runtime executable that Idyll is to run; the rest is a comment.
+`idyll` reads that first; with no link file it runs the `glade` or `silo`
+beside it, then the one on the `PATH`, and `IDYLL_GLADE` or `IDYLL_SILO`
+names another over all of these. Making another runtime the default, or
+removing one, writes the link files again; a runtime that an installed Idyll
+still needs is not removed.
 
 ## The home
 

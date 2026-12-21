@@ -1304,8 +1304,9 @@ impl<'a> Manager<'a> {
             {
                 set_channel(&self.home, lang, c)?;
             }
-            // A runtime it needs that was not to be had when it was
-            // installed -- one not yet published then -- is brought now.
+            // A runtime it needs that is not installed -- one not to be had
+            // when it was installed, as before Glade and Silo were
+            // published -- is brought now.
             if let Some(dir) = &have.dir
                 && lang.info().requires.is_some()
             {
@@ -1595,19 +1596,23 @@ impl<'a> Manager<'a> {
         Ok(req)
     }
 
-    /// RUNTIME HOOK. Have each runtime `req` names installed in a build that
-    /// meets it, for `lang`'s toolchain `name`: one that is already, or the
-    /// newest of the runtime's channel if that meets it, or else the newest
-    /// nightly. Answers what was installed, and whether a release's idyllup
-    /// was put in `bin` with it (never, for a runtime).
+    /// Have each runtime `req` names installed in a build that meets it, for
+    /// `lang`'s toolchain `name`: one that is already, or the newest of the
+    /// runtime's channel if that meets it, or else the newest nightly (its
+    /// `nightly` release, `nightly <day> <commit>`, from its own repository).
+    /// Answers what was installed, and whether a release's idyllup was put
+    /// in `bin` with it (never, for a runtime). The link files beside the
+    /// Idyll, `idyll.glade` and `idyll.silo`, are written afterwards by
+    /// `write_links`: the first line of each is the path of the
+    /// runtime's executable, which is where `idyll` looks first, before the
+    /// `glade` or `silo` beside it or on the path.
     ///
-    /// A runtime no release publishes yet ([`Lang::not_yet`]) -- no release
-    /// of its repository can be found, or none holds a build of it for this
-    /// machine -- is warned of, and the Idyll installed all the same: it
-    /// finds its runtime as it would with no idyllup, until a release holds
-    /// one. Where its releases are there and none meets `req`, nothing is
-    /// installed. A name in `req` that is no runtime idyllup knows is warned
-    /// of, and left to whoever installs that.
+    /// Where no release of a runtime meets `req` -- none can be found, or
+    /// none is new enough -- nothing is installed: an Idyll left with a
+    /// runtime older than it needs would fail to run its programs. Only a
+    /// tool marked not yet published ([`Lang::not_yet`]) is passed over with
+    /// a warning; the runtimes are published. A name in `req` that is no
+    /// runtime idyllup knows is warned of, and left to whoever installs that.
     pub fn ensure_runtimes(
         &mut self,
         lang: Lang,

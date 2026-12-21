@@ -13,8 +13,9 @@
 //! │ idyll-fmt  Idyll's formatter on its own  not yet available                        │
 //! │     not yet available: `idyll fmt`, which comes with idyll, does its work …       │
 //! │ glade  a runtime Idyll runs programs on  follows nightly                          │
-//! │ ✔✔ nightly-2026-12-04-924dad4  nightly 2026-12-04 924dad4                         │
-//! │ silo  the native runtime Idyll builds release programs with  not yet available    │
+//! │ ✔✔ nightly-2026-12-21-235e26b  nightly 2026-12-21 235e26b                         │
+//! │ silo  the native runtime Idyll builds release programs with  follows nightly      │
+//! │ ✔✔ nightly-2026-12-21-b8ea51d  nightly 2026-12-21 b8ea51d                         │
 //! │ idyllup  this installer; updated on its own  follows stable                       │
 //! │ ✔✔ in bin                      idyllup 0.1.0                                      │
 //! └ ✔✔ default, on the PATH  ✔ installed  ✗ not installed  recommended  latest ──────┘

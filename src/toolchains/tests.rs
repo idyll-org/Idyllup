@@ -2721,8 +2721,8 @@ fn a_copy_that_fails_leaves_what_was_there() {
     assert_eq!(read(&dest), "the new one");
 }
 
-// The runtime hook: what an Idyll's `requires` names is installed beside it
-// and linked, one runtime at a time.
+// Runtimes: what an Idyll's `requires` names is installed beside it and
+// linked, one runtime at a time.
 
 #[test]
 fn each_runtime_an_idyll_names_is_installed_and_linked_beside_it() {
@@ -2770,8 +2770,9 @@ fn each_runtime_an_idyll_names_is_installed_and_linked_beside_it() {
 }
 
 #[test]
-fn a_runtime_no_release_publishes_yet_is_said_and_idyll_installed_without_it() {
-    // What is so today: no release of Silo's repository at all.
+fn an_idyll_whose_runtime_has_no_release_to_be_had_is_not_installed() {
+    // Glade and Silo are published: an Idyll is not installed without a
+    // runtime it names, as it could run none of its programs on it.
     let fake = Fake::new();
     fake.runtime(Lang::Glade, NIGHTLY_TAG, Some(NIGHTLY_A), false);
     fake.idyll(
@@ -2779,24 +2780,108 @@ fn a_runtime_no_release_publishes_yet_is_said_and_idyll_installed_without_it() {
         "nightly 2026-11-30 1234abc",
         Some("glade nightly 2026-11-27\nsilo nightly 2026-11-27\n"),
     );
-    let mut h = Home::new("runtime-not-yet");
-    let out = h.install(&fake, Lang::Idyll, Some("nightly")).unwrap();
-    assert_eq!(out.also.len(), 1);
+    let mut h = Home::new("runtime-missing");
+    let e = h.install(&fake, Lang::Idyll, Some("nightly")).unwrap_err();
+    assert!(e.contains("needs silo nightly 2026-11-27"), "{e}");
+    assert!(e.contains("no silo release is one"), "{e}");
+    assert!(e.contains("so nothing was installed"), "{e}");
+    assert!(!e.contains("not yet available"), "{e}");
+    assert!(h.names(Lang::Idyll).is_empty());
+    assert!(!h.bin().join(exe("idyll")).exists());
+    assert!(!h.bin().join("idyll.silo").exists());
+    let left: Vec<_> = std::fs::read_dir(lang_dir(&h.home, Lang::Idyll))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "left behind: {left:?}");
+
+    // Once Silo's release is there, installing again brings it, and the
+    // Idyll with it.
+    fake.runtime(Lang::Silo, NIGHTLY_TAG, Some(NIGHTLY_A), false);
+    h.install(&fake, Lang::Idyll, Some("nightly")).unwrap();
     assert!(h.bin().join(exe("idyll")).is_file());
     assert!(h.bin().join("idyll.glade").is_file());
-    // No silo, and no link naming one that is not there.
-    assert!(h.names(Lang::Silo).is_empty());
-    assert!(!h.bin().join("idyll.silo").exists());
-    let said = h.said();
-    assert!(said.contains("silo is not yet available"), "{said}");
-    assert!(said.contains("idyll-org/Silo"), "{said}");
-    assert!(said.contains("installed without it"), "{said}");
-
-    // Once a release of it is published, installing again brings it.
-    fake.runtime(Lang::Silo, NIGHTLY_TAG, Some(NIGHTLY_A), false);
-    let out = h.install(&fake, Lang::Idyll, Some("nightly")).unwrap();
-    assert_eq!(out.also.len(), 1, "{:?}", out.also);
     assert!(h.bin().join("idyll.silo").is_file());
+}
+
+/// The runtime `idyll` in `dir` runs, found as `idyll` finds it with no
+/// variable naming one (Idyll's `runtime::executable`): the first line of
+/// the link file beside it, `idyll.<runtime>`, if that names a file; else
+/// the runtime beside it.
+fn runtime_idyll_finds(dir: &Path, runtime: Lang) -> Option<PathBuf> {
+    let linked = std::fs::read_to_string(dir.join(format!("idyll.{}", runtime.name())))
+        .ok()
+        .and_then(|text| text.lines().next().map(|l| PathBuf::from(l.trim())))
+        .filter(|p| p.is_file());
+    linked.or_else(|| Some(dir.join(runtime.exe())).filter(|p| p.is_file()))
+}
+
+#[test]
+fn an_idyll_requiring_the_published_runtimes_gets_both_and_links_idyll_reads() {
+    // What Idyll's release/requires says, and the runtimes' releases as
+    // they are named: `nightly <day> <commit>`, under the tag `nightly`.
+    let fake = Fake::new();
+    fake.runtime(
+        Lang::Glade,
+        NIGHTLY_TAG,
+        Some("nightly 2026-12-21 235e26b"),
+        false,
+    );
+    fake.runtime(
+        Lang::Silo,
+        NIGHTLY_TAG,
+        Some("nightly 2026-12-21 b8ea51d"),
+        false,
+    );
+    fake.idyll(
+        NIGHTLY_TAG,
+        "nightly 2026-12-22 1234abc",
+        Some("glade nightly 2026-12-21\nsilo nightly 2026-12-21\n"),
+    );
+    let mut h = Home::new("published-runtimes");
+    let out = h.install(&fake, Lang::Idyll, Some("nightly")).unwrap();
+    let also: Vec<(Lang, String)> = out.also.iter().map(|b| (b.lang, b.name.clone())).collect();
+    assert_eq!(
+        also,
+        [
+            (Lang::Glade, "nightly-2026-12-21-235e26b".to_string()),
+            (Lang::Silo, "nightly-2026-12-21-b8ea51d".to_string())
+        ]
+    );
+    let toolchain = toolchain_dir(&h.home, Lang::Idyll, "nightly-2026-12-22-1234abc");
+    for rt in [Lang::Glade, Lang::Silo] {
+        // In bin, beside the default idyll, and beside its own copy under
+        // toolchains/: a link whose first line is the runtime's absolute
+        // path, the runtime idyll then runs.
+        for dir in [h.bin(), toolchain.clone()] {
+            let found = runtime_idyll_finds(&dir, rt).unwrap();
+            assert!(found.is_absolute(), "{}", found.display());
+            assert_eq!(found, absolute(&h.bin().join(rt.exe())));
+            assert_eq!(
+                read(&found),
+                format!(
+                    "{} nightly 2026-12-21 {}",
+                    rt.name(),
+                    if rt == Lang::Glade {
+                        "235e26b"
+                    } else {
+                        "b8ea51d"
+                    }
+                )
+            );
+        }
+    }
+
+    // An Idyll that needs a newer runtime than any release is not
+    // installed, and leaves the one there as it was.
+    fake.idyll(
+        NIGHTLY_TAG,
+        "nightly 2026-12-23 5678def",
+        Some("glade nightly 2026-12-22\nsilo nightly 2026-12-21\n"),
+    );
+    let e = h.update(&fake, Lang::Idyll).unwrap_err();
+    assert!(e.contains("needs glade nightly 2026-12-22"), "{e}");
+    assert_eq!(h.names(Lang::Idyll), ["nightly-2026-12-22-1234abc"]);
+    assert!(runtime_idyll_finds(&h.bin(), Lang::Glade).is_some());
 }
 
 #[test]

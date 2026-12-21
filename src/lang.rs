@@ -20,10 +20,11 @@
 //! toolchains as any other, and installed when an Idyll needs one that is
 //! not installed; beside the `idyll` is then a link file per runtime,
 //! `idyll.<runtime>`, naming the runtime's executable (see
-//! [`crate::toolchains`]). This is the hook for the runtimes moving into
-//! repositories of their own: the rows below say where their releases will
-//! be, and until a release holds one, an Idyll that names it is installed
-//! with a warning that its runtime is not.
+//! [`crate::toolchains`]), which is what `idyll` reads to find it. Each
+//! runtime is released from a repository of its own, idyll-org/Glade and
+//! idyll-org/Silo, under the same channel tags as Idyll (`nightly`), and an
+//! Idyll that names one is not installed without a build of it that meets
+//! what it names.
 
 /// A tool `idyllup` knows. The languages came first, and kept the name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -128,8 +129,9 @@ const IDYLL_TARGETS: &[(&str, Support)] = &[
     ("aarch64-linux-android", Support::Experimental),
 ];
 
-/// The runtimes', taken to be Idyll's until their own releases say
-/// otherwise: a runtime is no use where there is no Idyll to run on it.
+/// The runtimes': the same as Idyll's, which is what Glade's and Silo's
+/// releases are built for -- a runtime is no use where there is no Idyll to
+/// run on it.
 const RUNTIME_TARGETS: &[(&str, Support)] = IDYLL_TARGETS;
 
 /// idyllup's own: it is plain Rust, and built for every target.
@@ -180,11 +182,11 @@ pub const TOOLS: &[Tool] = &[
         bundled: true,
         with: Some(Lang::Idyll),
     },
-    // RUNTIME HOOK: the runtimes, each from the releases of its own
-    // repository, as `<name>-<target>.tar.gz` (`.zip` on Windows) holding
-    // the executable `<name>`. Not yet published: once a release holds the
-    // asset, it is installed from all the same, for an Idyll whose
-    // `requires` names it.
+    // The runtimes, each from the releases of its own repository, as
+    // `<name>-<target>.tar.gz` (`.zip` on Windows) holding the executable
+    // `<name>`, the release named `nightly <day> <commit>` as Idyll's is.
+    // Installed for an Idyll whose `requires` names them, and linked beside
+    // it as `idyll.<name>` (see `Manager::ensure_runtimes`).
     Tool {
         lang: Lang::Glade,
         name: "glade",
@@ -196,7 +198,7 @@ pub const TOOLS: &[Tool] = &[
         binaries: &["glade"],
         requires: None,
         targets: RUNTIME_TARGETS,
-        published: Published::NotYet { meanwhile: None },
+        published: Published::Yes,
         bundled: false,
         with: None,
     },
@@ -211,7 +213,7 @@ pub const TOOLS: &[Tool] = &[
         binaries: &["silo"],
         requires: None,
         targets: RUNTIME_TARGETS,
-        published: Published::NotYet { meanwhile: None },
+        published: Published::Yes,
         bundled: false,
         with: None,
     },
@@ -487,13 +489,12 @@ mod tests {
 
     #[test]
     fn a_tool_no_release_publishes_yet_says_so_and_what_does_its_work() {
-        for lang in [Lang::IdyllFmt, Lang::Glade, Lang::Silo] {
-            let said = lang.not_yet().unwrap();
-            assert!(said.contains("not yet available"), "{said}");
-            assert!(said.contains(lang.repo()), "{said}");
-        }
-        assert!(Lang::IdyllFmt.not_yet().unwrap().contains("`idyll fmt`"));
-        for lang in [Lang::Idyll, Lang::Idyllup] {
+        let said = Lang::IdyllFmt.not_yet().unwrap();
+        assert!(said.contains("not yet available"), "{said}");
+        assert!(said.contains(Lang::IdyllFmt.repo()), "{said}");
+        assert!(said.contains("`idyll fmt`"));
+        // The runtimes are published, each from its own repository.
+        for lang in [Lang::Idyll, Lang::Glade, Lang::Silo, Lang::Idyllup] {
             assert_eq!(lang.not_yet(), None);
         }
         let assets = vec![Lang::Idyll.asset("x86_64-unknown-linux-gnu")];
