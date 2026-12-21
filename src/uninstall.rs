@@ -427,6 +427,7 @@ mod tests {
         assert!(said.contains("env is left"), "{said}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_in_a_home_is_unlinked_and_what_it_points_to_left() {
         let home = crate::scratch_dir("idyllup-links").unwrap();
