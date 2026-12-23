@@ -20,6 +20,15 @@
 # `idyllup install bundle` installs -- and `--bundle nightly` their nightly
 # builds. Run with --help for the list.
 #
+# The download is checked against the SHA256SUMS file of the same release
+# before it is run: a file cut short, swapped or changed on the way stops the
+# install, and nothing is run.
+#
+# `IDYLLUP_INIT_DIR`, where it is set, is a directory holding a release's
+# files -- `idyllup-<target>` and `SHA256SUMS` -- to install from instead of
+# downloading them: what CI sets to test this script on a build before it is
+# released.
+#
 # Where `GITHUB_TOKEN` is set, as a CI job can set it to `${{ github.token }}`,
 # the requests to GitHub carry it -- here and in idyllup -- and are held to
 # that token's rate limit rather than to the one every unnamed request from
@@ -57,11 +66,23 @@ main() {
     # shellcheck disable=SC2064
     trap "rm -rf \"$tmp\"" EXIT
 
-    say "downloading idyllup for $target"
-    download "$url" "$tmp/idyllup" || err "could not download $url
+    if [ -n "${IDYLLUP_INIT_DIR:-}" ]; then
+        say "taking idyllup for $target from $IDYLLUP_INIT_DIR"
+        cp "$IDYLLUP_INIT_DIR/$asset" "$tmp/idyllup" \
+            || err "$IDYLLUP_INIT_DIR holds no $asset"
+        cp "$IDYLLUP_INIT_DIR/SHA256SUMS" "$tmp/SHA256SUMS" \
+            || err "$IDYLLUP_INIT_DIR holds no SHA256SUMS"
+    else
+        say "downloading idyllup for $target"
+        download "$url" "$tmp/idyllup" || err "could not download $url
        There may be no release build for $target, or no release $VERSION.
        To build Idyll from source instead, clone idyll-org/Idyll and
        run scripts/install.sh from it."
+        download "${url%/*}/SHA256SUMS" "$tmp/SHA256SUMS" \
+            || err "could not download the SHA256SUMS of the release, which the
+       download is checked against: ${url%/*}/SHA256SUMS"
+    fi
+    verify "$tmp/idyllup" "$asset" "$tmp/SHA256SUMS"
     chmod 755 "$tmp/idyllup"
 
     # One that does not run at all -- cut short, built for another machine,
@@ -178,6 +199,42 @@ detect_target() {
     esac
 
     echo "${arch_part}-${os_part}"
+}
+
+# Check that `file` is the `asset` the release's `sums` file names, by its
+# SHA-256, and stop if it is not.
+verify() {
+    file="$1"
+    name="$2"
+    sums="$3"
+    # A line of `sha256sum`: the hash, two spaces (or a space and `*`), the
+    # name. The one for this asset, and only an exact name.
+    want="$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1; exit }' "$sums")"
+    [ -n "$want" ] || err "the release's SHA256SUMS has no line for $name, so the
+       download cannot be checked and is not run"
+    got="$(sha256_of "$file")"
+    # Hex digits may be either case, depending on what made the file.
+    want="$(echo "$want" | tr 'A-F' 'a-f')"
+    got="$(echo "$got" | tr 'A-F' 'a-f')"
+    if [ "$got" != "$want" ]; then
+        err "$name does not match the release's checksum: it was cut short or
+       changed on the way, and is not run.
+       expected sha256 $want
+       got      sha256 $got"
+    fi
+    say "checked $name: sha256 $got"
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{ print $1 }'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{ print $1 }'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 -r "$1" | awk '{ print $1 }'
+    else
+        err "need sha256sum, shasum or openssl to check the download"
+    fi
 }
 
 download() {

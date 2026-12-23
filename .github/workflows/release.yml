@@ -6,6 +6,9 @@
 #                           put in place
 #   idyllup-<arch>.exe      the same for Windows, under the name a person
 #                           double-clicks (`x86_64`, `aarch64`)
+#   SHA256SUMS              the SHA-256 of each, as `sha256sum` writes it:
+#                           what `idyllup-init.sh` and `idyllup-init.ps1`
+#                           check a download against before running it
 #
 # Asset names carry no version, so the init script and idyllup itself find
 # them by the release's tag alone, and the newest by `/releases/latest`.
@@ -145,6 +148,13 @@ jobs:
             exit 1
           fi
 
+      # One line per file, `<sha256>  <name>`, from the very files published.
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum -- idyllup-* > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -153,15 +163,23 @@ jobs:
           body: |
             ## Install
 
-            **Windows** — download **`idyllup-x86_64.exe`** below and run it
-            (on an ARM machine, `idyllup-aarch64.exe`). It installs itself and
-            Idyll, and adds them to your `PATH`; open a new terminal afterwards.
-
             **macOS / Linux / Android (Termux)**
 
             ```sh
             curl -fsSL https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/idyllup-init.sh | sh
             ```
+
+            **Windows** (PowerShell or a command prompt)
+
+            ```powershell
+            powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/${{ github.repository }}/main/scripts/idyllup-init.ps1 | iex"
+            ```
+
+            Or download **`idyllup-x86_64.exe`** below and run it (on an ARM
+            machine, `idyllup-aarch64.exe`). Either way idyllup installs
+            itself and Idyll, and adds them to your `PATH`; open a new
+            terminal afterwards. Both scripts check the download against
+            `SHA256SUMS` before running it.
 
             Then `idyllup update` brings Idyll, its runtimes and idyllup
             itself up to date, and `idyllup help` says the rest.
