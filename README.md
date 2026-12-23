@@ -6,14 +6,6 @@ is to `idyll` what `rustup` is to `cargo`: `idyll` builds packages and knows
 nothing about installing itself; `idyllup` looks after which versions you
 have, and where.
 
-## AI disclosure
-
-idyllup is written with AI coding agents: Anthropic's Claude, through Claude
-Code. Most of the code, the tests, the documentation and the commit messages in
-this repository were written by an agent, under the direction of the project's
-author, who decides the design and what goes in. Read it, and rely on it, with
-that in mind.
-
 ## Install
 
 **macOS, Linux and Android (Termux)**
@@ -50,6 +42,19 @@ alone, and `--help` lists the rest. Either way you get `idyll` and `idyllup`
 in `~/.idyll/bin` (`%USERPROFILE%\.idyll\bin` on Windows), added to your
 `PATH` by a line in each shell profile that sources `~/.idyll/env` (on
 Windows, the user's `PATH` in the registry). Open a new terminal afterwards.
+
+```sh
+idyllup update      # bring Idyll, its runtimes and idyllup up to date
+idyllup uninstall   # remove them all, and the PATH entry
+```
+
+## AI disclosure
+
+idyllup is written with AI coding agents: Anthropic's Claude, through Claude
+Code. Most of the code, the tests, the documentation and the commit messages in
+this repository were written by an agent, under the direction of the project's
+author, who decides the design and what goes in. Read it, and rely on it, with
+that in mind.
 
 ## Using it
 
