@@ -16,21 +16,40 @@ that in mind.
 
 ## Install
 
-**Windows** — download `idyllup-x86_64.exe` from the
-[latest release](https://github.com/idyll-org/Idyllup/releases/latest) and run
-it. (Take `idyllup-aarch64.exe` on an ARM machine.)
-
 **macOS, Linux and Android (Termux)**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/idyll-org/Idyllup/main/scripts/idyllup-init.sh | sh
 ```
 
-`sh -s -- --bundle` after the pipe installs every tool at once, and
-`--no-modify-path` leaves your shell profiles alone. Either way you get
-`idyll` and `idyllup` in `~/.idyll/bin`, added to your `PATH` by a line in
-each shell profile that sources `~/.idyll/env` (on Windows, the user's `PATH`
-in the registry). Open a new terminal afterwards.
+**Windows** (in PowerShell or a command prompt)
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/idyll-org/Idyllup/main/scripts/idyllup-init.ps1 | iex"
+```
+
+Or download `idyllup-x86_64.exe` (`idyllup-aarch64.exe` on an ARM machine)
+from the [latest release](https://github.com/idyll-org/Idyllup/releases/latest)
+and run it.
+
+Both scripts download `idyllup` for the machine they run on, check it against
+the release's `SHA256SUMS`, and stop without running it if it does not match.
+Options go after `sh -s --` on macOS and Linux, and on Windows after the
+script run as a script block:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idyll-org/Idyllup/main/scripts/idyllup-init.sh | sh -s -- --bundle
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/idyll-org/Idyllup/main/scripts/idyllup-init.ps1))) --bundle
+```
+
+`--bundle` installs every tool at once, `--no-modify-path` leaves your `PATH`
+alone, and `--help` lists the rest. Either way you get `idyll` and `idyllup`
+in `~/.idyll/bin` (`%USERPROFILE%\.idyll\bin` on Windows), added to your
+`PATH` by a line in each shell profile that sources `~/.idyll/env` (on
+Windows, the user's `PATH` in the registry). Open a new terminal afterwards.
 
 ## Using it
 

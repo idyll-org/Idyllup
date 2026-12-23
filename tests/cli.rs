@@ -652,10 +652,30 @@ fn a_dumb_terminal_and_no_color_get_no_escapes_and_clicolor_force_does() {
 
 /// What the init script does, given `args`: its `curl` and `uname`
 /// stand-ins say this is x86-64 Linux, and the idyllup it "downloads"
-/// is `idyllup`. The arguments idyllup was run with, or what the script
-/// said as it failed.
+/// is `idyllup`, with a SHA256SUMS that matches it. The arguments idyllup
+/// was run with, or what the script said as it failed.
 #[cfg(unix)]
 fn init_with(args: &[&str], idyllup: Fake) -> Result<Vec<String>, String> {
+    init_with_sums(args, idyllup, Sums::Match)
+}
+
+/// The release's SHA256SUMS, as the init script's stand-in `curl` hands it.
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq)]
+enum Sums {
+    /// A line for the asset with its own SHA-256.
+    Match,
+    /// A line for the asset with another file's SHA-256.
+    Mismatch,
+    /// Lines for other files, none for the asset.
+    NoLine,
+    /// None: the download of SHA256SUMS fails.
+    Missing,
+}
+
+/// [`init_with`], with the release's SHA256SUMS as `sums` says.
+#[cfg(unix)]
+fn init_with_sums(args: &[&str], idyllup: Fake, sums: Sums) -> Result<Vec<String>, String> {
     use std::os::unix::fs::PermissionsExt;
     let dir = idyllup::scratch_dir("idyllup-init-args").unwrap();
     let fake = dir.join("bin");
@@ -677,14 +697,34 @@ fn init_with(args: &[&str], idyllup: Fake) -> Result<Vec<String>, String> {
         ]
         .join("\n"),
     };
+    // SHA256SUMS, made from the file it is to check, or not, as `sums` says.
+    let hash_of = "if command -v sha256sum >/dev/null; then h=$(sha256sum \"$1\"); \
+                   else h=$(shasum -a 256 \"$1\"); fi; echo \"${h%% *}\"";
+    let sums_line = match sums {
+        Sums::Match => {
+            "printf '%s  idyllup-x86_64-unknown-linux-gnu\\n' \"$(sha256_of \"$OUT/idyllup\")\""
+        }
+        Sums::Mismatch => {
+            "printf '%s  idyllup-x86_64-unknown-linux-gnu\\n' \"$(sha256_of \"$0\")\""
+        }
+        Sums::NoLine => {
+            "printf '%s  idyllup-aarch64-apple-darwin\\n' \"$(sha256_of \"$OUT/idyllup\")\""
+        }
+        Sums::Missing => "exit 22",
+    };
     let curl = [
-        "#!/bin/sh",
-        "while [ $# -gt 0 ]; do",
-        "  if [ \"$1\" = -o ]; then out=\"$2\"; fi",
-        "  shift",
-        "done",
-        "cp \"$OUT/idyllup\" \"$out\"",
-        "",
+        "#!/bin/sh".to_string(),
+        format!("sha256_of() {{ {hash_of}; }}"),
+        "while [ $# -gt 0 ]; do".to_string(),
+        "  if [ \"$1\" = -o ]; then out=\"$2\"; fi".to_string(),
+        "  case \"$1\" in https://*) url=\"$1\" ;; esac".to_string(),
+        "  shift".to_string(),
+        "done".to_string(),
+        "case \"$url\" in".to_string(),
+        format!("  */SHA256SUMS) {{ {sums_line}; }} > \"$out\" ;;"),
+        "  *) cp \"$OUT/idyllup\" \"$out\" ;;".to_string(),
+        "esac".to_string(),
+        String::new(),
     ]
     .join("\n");
     let uname = [
@@ -771,6 +811,24 @@ fn the_init_script_says_when_the_idyllup_it_downloaded_does_not_run() {
         assert!(said.contains("does not run here"), "{said}");
         assert!(!said.contains("0.5.0 or later"), "{said}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_init_script_runs_nothing_that_does_not_match_the_releases_checksum() {
+    let said = init_with_sums(&[], Fake::KnowsBundle, Sums::Mismatch).unwrap_err();
+    assert!(
+        said.contains("does not match the release's checksum"),
+        "{said}"
+    );
+    assert!(said.contains("expected sha256"), "{said}");
+    let said = init_with_sums(&[], Fake::KnowsBundle, Sums::NoLine).unwrap_err();
+    assert!(
+        said.contains("has no line for idyllup-x86_64-unknown-linux-gnu"),
+        "{said}"
+    );
+    let said = init_with_sums(&[], Fake::KnowsBundle, Sums::Missing).unwrap_err();
+    assert!(said.contains("could not download the SHA256SUMS"), "{said}");
 }
 
 #[cfg(unix)]
