@@ -316,6 +316,11 @@ pub enum Download {
     Finished(u64),
     /// It failed, and an error follows.
     Abandoned,
+    /// The release lists no `SHA256SUMS`, so what is about to be downloaded
+    /// cannot be checked, and is let through all the same: told before
+    /// [`Download::Started`], as a warning. Where checksums are required
+    /// ([`checksums_required`]) the download is refused instead.
+    Unchecked,
 }
 
 /// Where releases come from: GitHub, or in a test, a directory.
@@ -479,6 +484,13 @@ pub fn fetch(
 /// many bytes were fetched. What [`fetch`] unpacks, and how a VS Code
 /// extension is fetched: over HTTPS alone, as everything here is. With
 /// `max`, a file larger than that many bytes is given up on.
+///
+/// What arrives is checked against the release's `SHA256SUMS` ([`SUMS`])
+/// before it is answered, and refused if it is not what that says. A
+/// release that lists none is let through with a warning
+/// ([`Download::Unchecked`]), unless checksums are required: always for
+/// idyllup's own releases, which have always had one, and for every release
+/// with `IDYLLUP_REQUIRE_CHECKSUMS=1` ([`checksums_required`]).
 pub fn download(
     repo: &str,
     tag: &str,
@@ -497,6 +509,16 @@ pub fn download(
     // As the release workflows name them: the tag is in the URL, not in the
     // file.
     let url = format!("https://github.com/{repo}/releases/download/{tag}/{asset}");
+    // First, so that a release that cannot be checked is refused before
+    // anything large is fetched.
+    let sums = sums_of(repo, tag, cancel).map_err(|e| match e.as_str() {
+        STOPPED => format!("the download of {asset} was stopped"),
+        _ => e,
+    })?;
+    if sums.is_none() {
+        unchecked(repo, tag, asset, required_for(repo))?;
+        progress(Download::Unchecked);
+    }
     let dir = scratch_in(home, "idyllup-install")?;
     let archive = dir.join(asset);
 
@@ -554,8 +576,196 @@ pub fn download(
     // end, from a `curl` that did not know the length ahead, and so could
     // not hold it to `--max-filesize`.
     let fetched = finished(asset, max, &archive).inspect_err(|_| progress(Download::Abandoned))?;
+    if let Some(sums) = &sums {
+        matches_sums(&archive, asset, sums, repo, tag)
+            .inspect_err(|_| progress(Download::Abandoned))?;
+    }
     progress(Download::Finished(fetched));
     Ok((dir, archive, fetched))
+}
+
+/// The file in which every release lists the SHA-256 of each of its files,
+/// one `<sha256>  <file>` line each, as `sha256sum` writes it: what every
+/// download is checked against.
+pub const SUMS: &str = "SHA256SUMS";
+
+/// What [`Download::Unchecked`] is said as.
+pub const UNCHECKED: &str = "the release lists no SHA256SUMS, so this download is not \
+     checked (IDYLLUP_REQUIRE_CHECKSUMS=1 refuses such a download)";
+
+/// The most a `SHA256SUMS` may be: a line is under two hundred bytes, and a
+/// release has a few dozen files at most.
+const MAX_SUMS: u64 = 1024 * 1024;
+
+/// Whether a download from a release that lists no `SHA256SUMS` is refused,
+/// rather than let through with a warning: with `IDYLLUP_REQUIRE_CHECKSUMS=1`
+/// (or `IDYLL_REQUIRE_CHECKSUMS=1`, as Idyll's install script reads it).
+pub fn checksums_required() -> bool {
+    ["IDYLLUP_REQUIRE_CHECKSUMS", "IDYLL_REQUIRE_CHECKSUMS"]
+        .iter()
+        .any(|v| std::env::var(v).is_ok_and(|v| v == "1"))
+}
+
+/// Whether a download from `repo` must be checked: idyllup's own releases
+/// have listed their SHA-256s from the first, so one that lists none is not
+/// one of them; anyone else's, where [`checksums_required`] says.
+fn required_for(repo: &str) -> bool {
+    repo.eq_ignore_ascii_case(crate::lang::Lang::Idyllup.repo()) || checksums_required()
+}
+
+/// What a release that lists no `SHA256SUMS` comes to: refused where
+/// checksums are `required`, and otherwise let through.
+fn unchecked(repo: &str, tag: &str, asset: &str, required: bool) -> Result<(), String> {
+    if !required {
+        return Ok(());
+    }
+    let why = if repo.eq_ignore_ascii_case(crate::lang::Lang::Idyllup.repo()) {
+        "every release of idyllup lists one"
+    } else {
+        "IDYLLUP_REQUIRE_CHECKSUMS is set"
+    };
+    Err(format!(
+        "the {tag} release of {repo} lists no {SUMS}, so {asset} cannot be checked, and \
+         was not downloaded ({why})"
+    ))
+}
+
+/// The `SHA256SUMS` of the release `tag` of `repo`, or `None` where GitHub
+/// says it has none (a 404). Any other failure is an error, since it says
+/// nothing of whether the release has one.
+fn sums_of(repo: &str, tag: &str, cancel: Option<&AtomicBool>) -> Result<Option<String>, String> {
+    let url = format!("https://github.com/{repo}/releases/download/{tag}/{SUMS}");
+    let mut curl = curl_https()?;
+    curl.arg("--max-filesize").arg(MAX_SUMS.to_string());
+    ask_for_token(&mut curl, &url, false);
+    let child = curl
+        .spawn()
+        .map_err(|e| format!("could not run curl: {e}"))?;
+    let out = output(child, cancel)?;
+    if !out.status.success() {
+        let said = redact(String::from_utf8_lossy(&out.stderr).trim(), None);
+        return sums_failure(&said, repo, tag);
+    }
+    sums_text(out.stdout, repo, tag).map(Some)
+}
+
+/// What a failed download of a release's `SHA256SUMS` comes to, from what
+/// `curl -f` said: a 404 is a release that has none.
+fn sums_failure(said: &str, repo: &str, tag: &str) -> Result<Option<String>, String> {
+    if said.contains("error: 404") {
+        return Ok(None);
+    }
+    Err(format!(
+        "could not download the {SUMS} of the {tag} release of {repo}, which the download \
+         is checked against: {said}"
+    ))
+}
+
+/// A downloaded `SHA256SUMS`, as text: no larger than [`MAX_SUMS`], and
+/// UTF-8.
+fn sums_text(bytes: Vec<u8>, repo: &str, tag: &str) -> Result<String, String> {
+    if bytes.len() as u64 > MAX_SUMS {
+        return Err(format!(
+            "the {SUMS} of the {tag} release of {repo} is larger than {}, which no \
+             release's is",
+            crate::ui::size(MAX_SUMS)
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| format!("the {SUMS} of the {tag} release of {repo} is not text"))
+}
+
+/// The SHA-256 that `sums`, a `SHA256SUMS`, gives `asset`, in lower-case
+/// hex: `None` if it lists no such file. A line is `<sha256>  <file>`, or
+/// `<sha256> *<file>` as `sha256sum -b` writes it; only an exact name
+/// counts. A line for `asset` that is not a SHA-256, or two that differ, is
+/// an error: a file that says two things says nothing.
+pub fn listed(sums: &str, asset: &str) -> Result<Option<String>, String> {
+    let mut found: Option<String> = None;
+    for line in sums.lines() {
+        let line = line.trim_end_matches('\r');
+        let Some((hash, name)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = name.strip_prefix([' ', '*']).unwrap_or(name);
+        if name != asset {
+            continue;
+        }
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "{SUMS} lists {asset} with `{hash}`, which is no SHA-256"
+            ));
+        }
+        let hash = hash.to_ascii_lowercase();
+        match &found {
+            Some(other) if *other != hash => {
+                return Err(format!("{SUMS} lists {asset} twice, with two SHA-256s"));
+            }
+            _ => found = Some(hash),
+        }
+    }
+    Ok(found)
+}
+
+/// The SHA-256 of the file at `path`, in lower-case hex.
+pub fn sha256_of(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Check the `file` downloaded as `asset` of the release `tag` of `repo`
+/// against that release's `sums`, answering its SHA-256: an error unless
+/// `sums` lists it, with that SHA-256.
+pub fn matches_sums(
+    file: &Path,
+    asset: &str,
+    sums: &str,
+    repo: &str,
+    tag: &str,
+) -> Result<String, String> {
+    // `edge` and `nightly` are replaced each time they move, and a file is
+    // attached to a release (an Apple-silicon build) a little before the
+    // release's SHA256SUMS lists it: either can fall between two downloads.
+    let again = if matches!(tag, "edge" | "nightly") {
+        format!(
+            " The {tag} release is replaced each time it moves: if that happened during the download, run this again."
+        )
+    } else {
+        String::new()
+    };
+    let Some(want) = listed(sums, asset)? else {
+        return Err(format!(
+            "the {SUMS} of the {tag} release of {repo} does not list {asset}, so it cannot be \
+             checked, and is not installed.{again}"
+        ));
+    };
+    let got = sha256_of(file)?;
+    if got != want {
+        return Err(format!(
+            "{asset} from the {tag} release of {repo} is not what the release's {SUMS} says: \
+             it was cut short or changed on the way, and is not installed.{again}\n\
+             expected sha256 {want}\n\
+             got      sha256 {got}"
+        ));
+    }
+    Ok(got)
 }
 
 /// What a failed download of `asset` says, from what ended `curl` -- a
@@ -1300,6 +1510,140 @@ mod tests {
         // A toolchain's archive is not.
         assert!(!args(None).iter().any(|a| a == "--max-filesize"));
         assert!(too_big("x.vsix", MAX_FILE).contains("100.0 MiB"));
+    }
+
+    /// A file holding `content`, in a scratch directory of its own.
+    fn file_of(content: &[u8]) -> (crate::Scratch, PathBuf) {
+        let dir = crate::scratch_dir("idyllup-sums").unwrap();
+        let file = dir.join("glade-x86_64-unknown-linux-gnu.tar.gz");
+        std::fs::write(&file, content).unwrap();
+        (dir, file)
+    }
+
+    // `printf abc | sha256sum`, and of nothing.
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const ASSET: &str = "glade-x86_64-unknown-linux-gnu.tar.gz";
+    const REPO: &str = "idyll-org/Glade";
+
+    #[test]
+    fn a_file_is_hashed_as_sha256sum_hashes_it() {
+        let (_d, file) = file_of(b"abc");
+        assert_eq!(sha256_of(&file).unwrap(), ABC);
+        let (_d, file) = file_of(b"");
+        assert_eq!(sha256_of(&file).unwrap(), EMPTY);
+        // Longer than one read, so that the reads are put together.
+        let (_d, file) = file_of(&vec![b'a'; 1_000_000]);
+        assert_eq!(
+            sha256_of(&file).unwrap(),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+        assert!(sha256_of(Path::new("/no/such/file")).is_err());
+    }
+
+    #[test]
+    fn a_download_that_is_what_the_release_says_is_let_through() {
+        let (_d, file) = file_of(b"abc");
+        let sums = format!("{EMPTY}  glade-x86_64-pc-windows-msvc.zip\n{ABC}  {ASSET}\n");
+        assert_eq!(
+            matches_sums(&file, ASSET, &sums, REPO, "v0.1.0"),
+            Ok(ABC.to_string())
+        );
+        // `sha256sum -b`'s `*`, upper-case hex, and Windows line ends too.
+        let sums = format!("{} *{ASSET}\r\n", ABC.to_ascii_uppercase());
+        assert_eq!(
+            matches_sums(&file, ASSET, &sums, REPO, "v0.1.0"),
+            Ok(ABC.to_string())
+        );
+    }
+
+    #[test]
+    fn a_download_that_is_not_what_the_release_says_is_refused() {
+        let (_d, file) = file_of(b"abd");
+        let sums = format!("{ABC}  {ASSET}\n");
+        let e = matches_sums(&file, ASSET, &sums, REPO, "v0.1.0").unwrap_err();
+        assert!(
+            e.contains("is not what the release's SHA256SUMS says"),
+            "{e}"
+        );
+        assert!(e.contains(&format!("expected sha256 {ABC}")), "{e}");
+        assert!(!e.contains("run this again"), "{e}");
+        // A moving tag may have moved in between.
+        let e = matches_sums(&file, ASSET, &sums, REPO, "nightly").unwrap_err();
+        assert!(e.contains("run this again"), "{e}");
+    }
+
+    #[test]
+    fn a_download_the_release_does_not_list_is_refused() {
+        let (_d, file) = file_of(b"abc");
+        // Another file's line, one whose name only begins or ends as this
+        // one's does, and a line with no name, list nothing for it.
+        let sums = format!(
+            "{ABC}  glade-x86_64-pc-windows-msvc.zip\n{ABC}  {ASSET}.sig\n{ABC}  x{ASSET}\n{ABC}\n\n"
+        );
+        assert_eq!(listed(&sums, ASSET), Ok(None));
+        let e = matches_sums(&file, ASSET, &sums, REPO, "v0.1.0").unwrap_err();
+        assert!(
+            e.contains("does not list glade-x86_64-unknown-linux-gnu.tar.gz"),
+            "{e}"
+        );
+        assert!(matches_sums(&file, ASSET, "", REPO, "v0.1.0").is_err());
+    }
+
+    #[test]
+    fn a_sums_file_that_says_nothing_sure_of_a_download_is_refused() {
+        // Not a SHA-256.
+        assert!(listed(&format!("{}  {ASSET}", &ABC[..63]), ASSET).is_err());
+        assert!(listed(&format!("{}g  {ASSET}", &ABC[..63]), ASSET).is_err());
+        // Two that differ; the same twice is no contradiction.
+        assert!(listed(&format!("{ABC}  {ASSET}\n{EMPTY}  {ASSET}\n"), ASSET).is_err());
+        assert_eq!(
+            listed(&format!("{ABC}  {ASSET}\n{ABC}  {ASSET}\n"), ASSET),
+            Ok(Some(ABC.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_release_with_no_sums_is_let_through_unless_they_are_required() {
+        assert_eq!(unchecked(REPO, "v0.1.0-alpha", ASSET, false), Ok(()));
+        let e = unchecked(REPO, "v0.1.0-alpha", ASSET, true).unwrap_err();
+        assert!(e.contains("lists no SHA256SUMS"), "{e}");
+        assert!(e.contains("IDYLLUP_REQUIRE_CHECKSUMS"), "{e}");
+        // idyllup's own releases always list them.
+        assert!(required_for("idyll-org/Idyllup"));
+        assert!(required_for("idyll-org/idyllup"));
+        let e = unchecked(
+            "idyll-org/Idyllup",
+            "v0.1.0",
+            "idyllup-x86_64-unknown-linux-gnu",
+            true,
+        )
+        .unwrap_err();
+        assert!(e.contains("every release of idyllup lists one"), "{e}");
+    }
+
+    #[test]
+    fn only_a_404_says_a_release_has_no_sums() {
+        let said = "curl: (22) The requested URL returned error: 404";
+        assert_eq!(sums_failure(said, REPO, "v0.1.0"), Ok(None));
+        for said in [
+            "curl: (22) The requested URL returned error: 503",
+            "curl: (6) Could not resolve host: github.com",
+            "",
+        ] {
+            let e = sums_failure(said, REPO, "v0.1.0").unwrap_err();
+            assert!(e.contains("could not download the SHA256SUMS"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_sums_file_is_held_to_a_size_and_to_text() {
+        assert_eq!(
+            sums_text(b"x".to_vec(), REPO, "v0.1.0"),
+            Ok("x".to_string())
+        );
+        assert!(sums_text(vec![b'x'; MAX_SUMS as usize + 1], REPO, "v0.1.0").is_err());
+        assert!(sums_text(vec![0xff, 0xfe], REPO, "v0.1.0").is_err());
     }
 
     #[test]

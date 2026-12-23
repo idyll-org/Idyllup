@@ -971,6 +971,7 @@ impl App {
                 );
             }
             Note::Download(Download::Abandoned) => self.download = None,
+            Note::Download(Download::Unchecked) => self.say(Level::Warn, crate::release::UNCHECKED),
         }
     }
 

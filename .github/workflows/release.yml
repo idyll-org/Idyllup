@@ -10,6 +10,9 @@
 #                           what `idyllup-init.sh` and `idyllup-init.ps1`
 #                           check a download against before running it
 #
+# Each binary also has a build provenance attestation
+# (`gh attestation verify FILE --repo idyll-org/Idyllup`).
+#
 # Asset names carry no version, so the init script and idyllup itself find
 # them by the release's tag alone, and the newest by `/releases/latest`.
 # A manual run builds every target and publishes nothing: the binaries are
@@ -22,8 +25,11 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Every job reads the repository and no more, but `release`, which says what
+# it may do besides: nothing that builds, and so runs crates' build scripts,
+# holds a token that can write.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Nothing is built until `ci` has passed on this very commit: `ci` runs on
@@ -88,10 +94,12 @@ jobs:
     needs: ci
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Install Rust
         run: rustup update stable && rustup component add rustfmt clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -137,7 +145,9 @@ jobs:
             ndk: true
             experimental: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         run: rustup update stable && rustup target add ${{ matrix.target }}
@@ -174,7 +184,7 @@ jobs:
           $arch = '${{ matrix.target }}'.Split('-')[0]
           Copy-Item target/${{ matrix.target }}/release/idyllup.exe "idyllup-$arch.exe"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: idyllup-${{ matrix.target }}
           path: |
@@ -186,10 +196,18 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
+    # The one job that writes: the release, and the attestation of what it
+    # holds.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: idyllup-*
           path: artifacts
@@ -207,15 +225,27 @@ jobs:
             exit 1
           fi
 
-      # One line per file, `<sha256>  <name>`, from the very files published.
+      # One line per file, `<sha256>  <name>`, from the very files published,
+      # which are idyllup's binaries and nothing else.
       - name: Checksums
         run: |
+          set -euo pipefail
           cd artifacts
+          for f in *; do
+            case "$f" in
+              idyllup-*) ;;
+              *) echo "the artifacts hold $f, which is no idyllup" >&2; exit 1 ;;
+            esac
+          done
           sha256sum -- idyllup-* > SHA256SUMS
           cat SHA256SUMS
 
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: artifacts/idyllup-*
+
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           generate_release_notes: true
           files: artifacts/*
@@ -238,7 +268,10 @@ jobs:
             machine, `idyllup-aarch64.exe`). Either way idyllup installs
             itself and Idyll, and adds them to your `PATH`; open a new
             terminal afterwards. Both scripts check the download against
-            `SHA256SUMS` before running it.
+            `SHA256SUMS` before running it, and idyllup checks everything it
+            downloads against its release's `SHA256SUMS` too. `gh attestation
+            verify FILE --repo ${{ github.repository }}` checks that a binary
+            was built by this repository's release workflow.
 
             Then `idyllup update` brings Idyll, its runtimes and idyllup
             itself up to date, and `idyllup help` says the rest.

@@ -25,6 +25,7 @@ path = "src/bin/idyllup.rs"
 # the targets a release builds for.
 [dependencies]
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+sha2 = { version = "0.11", default-features = false }
 
 # `idyllup vscode` stops the editor's command, and what it started, as one:
 # on Unix as a process group, and on Ctrl-C; on Windows as a job object.
