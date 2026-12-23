@@ -124,6 +124,19 @@ names another over all of these. Making another runtime the default, or
 removing one, writes the link files again; a runtime that an installed Idyll
 still needs is not removed.
 
+## Checking downloads
+
+Every download idyllup makes -- an Idyll or a tool's archive, a runtime, the
+VS Code extension, a new idyllup -- is checked against the `SHA256SUMS` of the
+release it comes from (one `<sha256>  <file>` line per file, as `sha256sum`
+writes it), and refused, with nothing installed, if it is not what that
+says or if `SHA256SUMS` does not list it. A release published before its
+repository listed checksums has no `SHA256SUMS`: what comes from one is
+installed with a warning, or refused with `IDYLLUP_REQUIRE_CHECKSUMS=1`
+(`IDYLL_REQUIRE_CHECKSUMS=1`, which Idyll's install script reads, does the
+same). idyllup's own releases have always listed theirs, so a new idyllup
+from a release without one is always refused.
+
 ## The home
 
 Everything goes in `~/.idyll`, or `$IDYLL_HOME`, the same directory `idyll`

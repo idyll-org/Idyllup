@@ -379,6 +379,7 @@ fn sayer() -> impl FnMut(Note) {
                 b.abandon();
             }
         }
+        Note::Download(Download::Unchecked) => ui::warn(idyllup::release::UNCHECKED),
     }
 }
 
@@ -1180,6 +1181,10 @@ fn should_pause(clicked: bool, no_args: bool, at_console: bool) -> bool {
 
 fn help() {
     print!("{}", help_text());
+    println!(
+        "Every download is checked against its release's SHA256SUMS; \
+         IDYLLUP_REQUIRE_CHECKSUMS=1 refuses one from a release that lists none."
+    );
     println!(
         "IDYLL_HOME overrides where everything goes (now: {}).",
         match home() {
