@@ -176,6 +176,8 @@ jobs:
           if ($LASTEXITCODE -ne 1) { throw "a download that did not match its checksum was not refused ($LASTEXITCODE)" }
           if ($out -notmatch 'does not match the release') { throw 'the refusal did not say why' }
           if (Test-Path $env:IDYLL_HOME) { throw "something was installed into $env:IDYLL_HOME" }
+          # The refusal's exit code was the point; the step itself passed.
+          $global:LASTEXITCODE = 0
 
       - name: idyllup-init.ps1 --help
         if: runner.os == 'Windows'
