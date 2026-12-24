@@ -2910,3 +2910,83 @@ fn a_runtime_idyllup_does_not_know_is_said_and_left_to_whoever_installs_it() {
     assert_eq!(link_file(Lang::IdyllFmt, Lang::Glade), None);
     assert_eq!(link_file(Lang::Idyll, Lang::IdyllFmt), None);
 }
+
+/// Idyll 0.1.0-alpha's `requires`: it ran its programs on Meadow's
+/// `meadow`, which idyllup never installed.
+const ON_MEADOW: &str = "meadow nightly 2026-11-27\n";
+
+/// A stable Idyll on Meadow and a nightly one on Glade, with a Glade for it.
+fn stable_on_meadow() -> Fake {
+    let fake = Fake::new();
+    fake.glade(NIGHTLY_TAG, Some(NIGHTLY_A), false);
+    fake.idyll(
+        "v0.1.0-alpha",
+        "stable 0.1.0-alpha 2026-12-03 e680379",
+        Some(ON_MEADOW),
+    );
+    fake.idyll(
+        NIGHTLY_TAG,
+        "nightly 2026-11-30 1234abc",
+        Some("glade nightly 2026-11-27\n"),
+    );
+    fake
+}
+
+#[test]
+fn a_stable_idyll_on_a_runtime_idyllup_does_not_install_is_passed_over_for_the_nightly() {
+    let fake = stable_on_meadow();
+    let mut h = Home::new("idyll-on-meadow");
+    let out = h.install(&fake, Lang::Idyll, None).unwrap();
+    assert_eq!(out.build.name, "nightly-2026-11-30-1234abc");
+    assert_eq!(h.names(Lang::Idyll), ["nightly-2026-11-30-1234abc"]);
+    assert_eq!(
+        h.default_name(Lang::Glade).unwrap(),
+        "nightly-2026-11-28-84c9bd8"
+    );
+    assert_eq!(
+        read(&h.bin().join(exe("idyll"))),
+        "idyll nightly 2026-11-30 1234abc"
+    );
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Nightly);
+    let said = h.said();
+    assert!(said.contains("needs meadow nightly 2026-11-27"), "{said}");
+    assert!(said.contains("could not run programs"), "{said}");
+    assert!(
+        said.contains("installing the newest nightly idyll instead"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_update_of_a_stable_idyll_on_meadow_already_installed_moves_it_to_the_nightly() {
+    let fake = stable_on_meadow();
+    let mut h = Home::new("idyll-meadow-update");
+    // As idyllup 0.1.0 left it: installed, with a warning, and the default.
+    h.install(&fake, Lang::Idyll, Some("0.1.0-alpha")).unwrap();
+    assert_eq!(
+        h.default_name(Lang::Idyll).unwrap(),
+        "stable-0.1.0-alpha-2026-12-03-e680379"
+    );
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Stable);
+    assert!(h.said().contains("install that yourself"), "{}", h.said());
+
+    let out = h.update(&fake, Lang::Idyll).unwrap();
+    assert_eq!(out.build.name, "nightly-2026-11-30-1234abc");
+    assert_eq!(out.removed, ["stable-0.1.0-alpha-2026-12-03-e680379"]);
+    assert_eq!(h.names(Lang::Idyll), ["nightly-2026-11-30-1234abc"]);
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Nightly);
+    assert_eq!(
+        read(&h.bin().join(exe("idyll"))),
+        "idyll nightly 2026-11-30 1234abc"
+    );
+}
+
+#[test]
+fn a_stable_idyll_on_meadow_asked_for_by_its_version_is_still_installed() {
+    let fake = stable_on_meadow();
+    let mut h = Home::new("idyll-meadow-asked");
+    let out = h.install(&fake, Lang::Idyll, Some("0.1.0-alpha")).unwrap();
+    assert_eq!(out.build.name, "stable-0.1.0-alpha-2026-12-03-e680379");
+    assert!(out.also.is_empty());
+    assert!(h.said().contains("install that yourself"), "{}", h.said());
+}
