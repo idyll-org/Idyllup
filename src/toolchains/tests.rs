@@ -705,6 +705,26 @@ fn a_build_kept_for_here_is_the_edges_own_once_that_has_it() {
 }
 
 #[test]
+fn an_update_never_goes_back_to_an_older_build_kept_for_here() {
+    let fake = Fake::new();
+    fake.glade(crate::EDGE_TAG, Some(EDGE_B), false);
+    let mut h = Home::new("edge-kept-older");
+    h.install(&fake, Lang::Glade, Some("edge")).unwrap();
+    fake.glade(crate::EDGE_TAG, Some("nightly 2026-12-15 1234abc"), false);
+    fake.lacks_build(Lang::Glade, crate::EDGE_TAG);
+    fake.glade(&edge_here(), Some(EDGE_A), false);
+    let out = h.update(&fake, Lang::Glade).unwrap();
+    assert!(!out.changed);
+    assert_eq!(h.names(Lang::Glade), ["edge-2026-12-14-9fc9b24"]);
+    assert_eq!(fake.fetched().len(), 1);
+    assert!(h.said().contains("is kept"), "{}", h.said());
+
+    // Asked for in so many words, the edge is installed all the same.
+    let out = h.install(&fake, Lang::Glade, Some("edge")).unwrap();
+    assert_eq!(out.build.name, "edge-2026-12-12-8e4f814");
+}
+
+#[test]
 fn an_update_to_an_edge_with_no_build_here_keeps_what_is_installed() {
     let fake = Fake::new();
     fake.glade(crate::EDGE_TAG, Some(EDGE_A), false);

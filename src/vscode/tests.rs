@@ -1096,15 +1096,19 @@ fn signalled_child() {
 fn ctrl_c_twice_at_once_still_stops_the_editor_and_what_it_started() {
     // The second Ctrl-C ends idyllup, as it is caught once only: the
     // first must have ended the editor's group already, in its handler,
-    // and not left that to the next look at the flag.
+    // and not left that to the next look at the flag. The editor names its
+    // group once all it starts is running: a process being forked just as
+    // the group is killed can escape the kill on macOS, and here nothing
+    // is left to kill it again.
     let dir = scratch_dir("idyllup-vscode-twice").unwrap();
     runnable_file(
         &dir,
         "code",
         "#!/bin/sh\nd=\"$(dirname \"$0\")\"\n\
          (sleep 2; echo done > \"$d/marker.txt\") &\n\
+         sleep 30 &\n\
          echo $$ > \"$d/group.tmp\" && mv \"$d/group.tmp\" \"$d/group\"\n\
-         sleep 30\n",
+         wait\n",
     );
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
