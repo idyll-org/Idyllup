@@ -1433,22 +1433,20 @@ impl<'a> Manager<'a> {
                 && have.channel().is_some()
                 && in_bin(&self.home, have)
             {
-                self.warn(format!(
-                    "{why}, so {} {} is kept: update again later",
-                    lang.name(),
-                    have.name
-                ));
-                return Ok(Outcome {
-                    build: have.clone(),
-                    changed: false,
-                    idyllup: false,
-                    also: Vec::new(),
-                    removed: Vec::new(),
-                    notes: Vec::new(),
-                    repaired: false,
-                });
+                return Ok(self.stays(lang, have, &why));
             }
             return Err(why);
+        }
+        // Nor does an update go back: the newest build kept for this target
+        // may be from before the one installed.
+        if updating
+            && !force
+            && resolved.from.is_some()
+            && let Some(have) = builds.iter().find(|b| b.default)
+            && have.date() > Build::of_release(lang, release).date()
+            && in_bin(&self.home, have)
+        {
+            return Ok(self.stays(lang, have, &format!("{wanted} is an older build")));
         }
         let to_default = role == Become::Default || !had_default;
         let before = crate::version_of(&self.bin().join(lang.exe()));
@@ -1503,6 +1501,25 @@ impl<'a> Manager<'a> {
                 .flatten()
         });
         self.put(lang, &unpacked, &name, record, to_default, updating, follow)
+    }
+
+    /// What an update that leaves the default, `have`, as it is answers,
+    /// having said `why`.
+    fn stays(&mut self, lang: Lang, have: &Build, why: &str) -> Outcome {
+        self.warn(format!(
+            "{why}, so {} {} is kept: update again later",
+            lang.name(),
+            have.name
+        ));
+        Outcome {
+            build: have.clone(),
+            changed: false,
+            idyllup: false,
+            also: Vec::new(),
+            removed: Vec::new(),
+            notes: Vec::new(),
+            repaired: false,
+        }
     }
 
     /// The error for a release with no build for this target.
