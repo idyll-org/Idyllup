@@ -740,10 +740,12 @@ pub fn matches_sums(
     repo: &str,
     tag: &str,
 ) -> Result<String, String> {
-    // `edge` and `nightly` are replaced each time they move, and a file is
+    // `edge` and `nightly` (and `edge-<target>`, the newest edge build for
+    // one target) are replaced each time they move, and a file is
     // attached to a release (an Apple-silicon build) a little before the
     // release's SHA256SUMS lists it: either can fall between two downloads.
-    let again = if matches!(tag, "edge" | "nightly") {
+    let channel = tag.split('-').next().unwrap_or(tag);
+    let again = if matches!(channel, "edge" | "nightly") {
         format!(
             " The {tag} release is replaced each time it moves: if that happened during the download, run this again."
         )

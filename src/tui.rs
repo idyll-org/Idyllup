@@ -1978,24 +1978,35 @@ fn list_extensions() -> Asking<Extensions> {
 }
 
 /// What `releases` says of the newest release of each tool's repository on
-/// each channel: what [`look_up`] asks on a thread of its own.
-pub fn newest(releases: &dyn Releases) -> Looked {
-    let mut repos: Vec<&'static str> = Vec::new();
+/// each channel: what [`look_up`] asks on a thread of its own. Where a
+/// channel's newest has no build for `target` yet, the newest that has is
+/// answered, as that is what installing from the channel installs.
+pub fn newest(releases: &dyn Releases, target: Option<&str>) -> Looked {
+    // Each repository, with the language it is of.
+    let mut repos: Vec<(&'static str, Lang)> = Vec::new();
     for lang in Lang::tools() {
-        if !repos.contains(&lang.repo()) {
-            repos.push(lang.repo());
+        if !repos.iter().any(|(repo, _)| *repo == lang.repo()) {
+            repos.push((lang.repo(), lang));
         }
     }
     let mut newest = Vec::new();
     let mut failed = Vec::new();
-    for repo in repos {
+    for (repo, lang) in repos {
         for channel in Channel::ALL {
             match releases.lookup(repo, channel.tag()) {
-                Ok(release) => newest.push(Newest {
-                    repo,
-                    channel,
-                    release,
-                }),
+                Ok(release) => {
+                    let kept = target.and_then(|t| {
+                        toolchains::kept_build(releases, lang, channel, t, &release)
+                            .ok()
+                            .flatten()
+                    });
+                    let release = kept.map_or(release, |(kept, _)| kept);
+                    newest.push(Newest {
+                        repo,
+                        channel,
+                        release,
+                    })
+                }
                 // Not every repository publishes an edge build.
                 Err(LookupError::Missing(_)) if channel == Channel::Edge => {}
                 Err(e) => failed.push(e.to_string()),
@@ -2013,7 +2024,7 @@ fn look_up(home: &Path) -> Asking<Looked> {
     let home = home.to_path_buf();
     std::thread::spawn(move || {
         let github = GitHub::cancellable(&home, stop);
-        let _ = tx.send(newest(&github));
+        let _ = tx.send(newest(&github, crate::target_triple().ok()));
     });
     Asking { rx, cancel }
 }

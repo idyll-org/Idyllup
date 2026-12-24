@@ -385,17 +385,24 @@ fn sayer() -> impl FnMut(Note) {
 
 /// `idyllup update`: the tool named, or every one installed, Idyll first
 /// -- which is installed if it is not, as `update` always has -- and then
-/// idyllup itself, from its own releases.
+/// idyllup itself, from its own releases. One that fails is said, and the
+/// rest are updated still: idyllup above all, as a newer one may be what
+/// puts the failure right.
 fn update(lang: Option<Lang>, wanted: Option<String>, opts: &Options) -> Result<(), String> {
     if let Some(lang) = lang {
         return install(lang, wanted, true, opts);
     }
-    install(Lang::Idyll, wanted.clone(), true, opts)?;
+    let idyll = install(Lang::Idyll, wanted.clone(), true, opts);
     // A channel or version named is Idyll's, and `--from` holds one
     // language's binaries.
-    // One that cannot be updated is said, and the others are updated still.
     let mut failed = Vec::new();
-    if wanted.is_none() && opts.from.is_none() {
+    if wanted.is_some() || opts.from.is_some() {
+        idyll?;
+    } else {
+        if let Err(e) = idyll {
+            ui::warn(format!("could not update {}: {e}", Lang::Idyll.name()));
+            failed.push(Lang::Idyll.name());
+        }
         for lang in Lang::all().filter(|l| *l != Lang::Idyll) {
             if toolchains::installed(&opts.home, lang).is_empty() {
                 continue;

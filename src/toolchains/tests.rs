@@ -148,6 +148,18 @@ impl Fake {
         self.publish(Lang::Glade, tag, name, latest, |d| glade_archive(d, &said));
     }
 
+    /// Have the release `tag` of `lang` hold no build of it for this target:
+    /// one published before that build was made.
+    pub(crate) fn lacks_build(&self, lang: Lang, tag: &str) {
+        let asset = lang.asset(TARGET);
+        let mut all = self.releases.borrow_mut();
+        let (_, release, _, _) = all
+            .iter_mut()
+            .find(|(repo, r, _, _)| repo == lang.repo() && r.tag == tag)
+            .expect("the release is published already");
+        release.assets.as_mut().unwrap().retain(|a| *a != asset);
+    }
+
     /// Publish a release of the runtime `lang`, its executable saying which
     /// release it is.
     pub(crate) fn runtime(&self, lang: Lang, tag: &str, name: Option<&str>, latest: bool) {
@@ -637,6 +649,87 @@ fn an_edge_build_is_named_shown_and_followed_as_the_edge_and_not_a_nightly() {
         .unwrap()
         .unwrap();
     assert_eq!(made.name, "edge-2026-12-14-9fc9b24");
+    assert_eq!(channel(&h.home, Lang::Glade), Channel::Edge);
+}
+
+/// The tag the newest edge build for this target is kept under.
+fn edge_here() -> String {
+    Channel::Edge.target_tag(TARGET).unwrap()
+}
+
+#[test]
+fn an_edge_with_no_build_here_yet_gives_the_newest_edge_that_has_one() {
+    let fake = Fake::new();
+    fake.glade(crate::EDGE_TAG, Some(EDGE_B), false);
+    fake.lacks_build(Lang::Glade, crate::EDGE_TAG);
+    fake.glade(&edge_here(), Some(EDGE_A), false);
+    let mut h = Home::new("edge-kept");
+    let out = h.install(&fake, Lang::Glade, Some("edge")).unwrap();
+    // It is an edge build as any other, but for where it was fetched from.
+    assert_eq!(out.build.name, "edge-2026-12-12-8e4f814");
+    assert_eq!(out.build.channel(), Some(Channel::Edge));
+    assert_eq!(channel(&h.home, Lang::Glade), Channel::Edge);
+    assert_eq!(fake.fetched(), [format!("idyll-org/Glade {}", edge_here())]);
+    let said = h.said();
+    assert!(
+        said.contains(&format!("it has no build for {TARGET} yet")),
+        "{said}"
+    );
+
+    // Nothing newer for this target: unchanged, and nothing fetched.
+    let out = h.update(&fake, Lang::Glade).unwrap();
+    assert!(!out.changed);
+    assert_eq!(fake.fetched().len(), 1);
+
+    // The build comes, to both: the edge's own release is what is used.
+    fake.glade(&edge_here(), Some(EDGE_B), false);
+    fake.glade(crate::EDGE_TAG, Some(EDGE_B), false);
+    let out = h.update(&fake, Lang::Glade).unwrap();
+    assert!(out.changed);
+    assert_eq!(h.names(Lang::Glade), ["edge-2026-12-14-9fc9b24"]);
+    assert_eq!(fake.fetched()[1], "idyll-org/Glade edge");
+}
+
+#[test]
+fn a_build_kept_for_here_is_the_edges_own_once_that_has_it() {
+    let fake = Fake::new();
+    fake.glade(crate::EDGE_TAG, Some(EDGE_A), false);
+    fake.lacks_build(Lang::Glade, crate::EDGE_TAG);
+    fake.glade(&edge_here(), Some(EDGE_A), false);
+    let mut h = Home::new("edge-kept-same");
+    h.install(&fake, Lang::Glade, Some("edge")).unwrap();
+    // The same commit, now in the edge release too: not installed again.
+    fake.glade(crate::EDGE_TAG, Some(EDGE_A), false);
+    assert!(!h.update(&fake, Lang::Glade).unwrap().changed);
+    assert_eq!(fake.fetched().len(), 1);
+}
+
+#[test]
+fn an_update_to_an_edge_with_no_build_here_keeps_what_is_installed() {
+    let fake = Fake::new();
+    fake.glade(crate::EDGE_TAG, Some(EDGE_A), false);
+    let mut h = Home::new("edge-none-kept");
+    h.install(&fake, Lang::Glade, Some("edge")).unwrap();
+    fake.glade(crate::EDGE_TAG, Some(EDGE_B), false);
+    fake.lacks_build(Lang::Glade, crate::EDGE_TAG);
+    let out = h.update(&fake, Lang::Glade).unwrap();
+    assert!(!out.changed);
+    assert_eq!(h.names(Lang::Glade), ["edge-2026-12-12-8e4f814"]);
+    let said = h.said();
+    assert!(
+        said.contains("glade edge-2026-12-12-8e4f814 is kept"),
+        "{said}"
+    );
+
+    // With no edge build installed there is nothing to keep, and it says so.
+    let mut h = Home::new("edge-none-at-all");
+    let e = h.install(&fake, Lang::Glade, Some("edge")).unwrap_err();
+    assert!(e.contains("has no build for"), "{e}");
+    fake.glade(NIGHTLY_TAG, Some(NIGHTLY_A), false);
+    h.install(&fake, Lang::Glade, Some("nightly")).unwrap();
+    set_channel(&h.home, Lang::Glade, Channel::Edge).unwrap();
+    assert!(!h.update(&fake, Lang::Glade).unwrap().changed);
+    assert_eq!(h.names(Lang::Glade), ["nightly-2026-11-28-84c9bd8"]);
     assert_eq!(channel(&h.home, Lang::Glade), Channel::Edge);
 }
 
