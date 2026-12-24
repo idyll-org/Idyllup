@@ -75,6 +75,9 @@ Toolchains are kept side by side: `install` keeps the default it replaces
 beside the new one, `update` replaces it, and `default` picks which one is
 on the `PATH`. Channels are `stable` (the newest release with a version),
 `nightly` (master, each night) and `edge` (master, each time it moves).
+A stable Idyll that runs its programs on a runtime idyllup does not install
+(Idyll 0.1.0-alpha, which needs Meadow's `meadow`) is passed over for the
+newest nightly, which is then followed; `idyllup default stable` goes back.
 
 | tool        | from               | what it is                                         |
 | ----------- | ------------------ | -------------------------------------------------- |

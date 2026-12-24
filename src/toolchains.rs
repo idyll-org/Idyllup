@@ -755,6 +755,13 @@ pub struct Manager<'a> {
     pub target: String,
     pub releases: &'a dyn Releases,
     say: &'a mut dyn FnMut(Note),
+    /// Whether a toolchain that needs a runtime idyllup does not install
+    /// is refused rather than installed with a warning: so while the
+    /// stable channel is followed, which then falls back to the nightly
+    /// (see [`Manager::install_followed`]).
+    refuse_unrunnable: bool,
+    /// Whether the last refusal was for that reason.
+    unrunnable: bool,
 }
 
 impl<'a> Manager<'a> {
@@ -769,6 +776,8 @@ impl<'a> Manager<'a> {
             target: target.to_string(),
             releases,
             say,
+            refuse_unrunnable: false,
+            unrunnable: false,
         }
     }
 
@@ -805,15 +814,63 @@ impl<'a> Manager<'a> {
         let asked = req.wanted.as_deref();
         let asked_channel = asked.and_then(Channel::named);
         let channel = asked_channel.unwrap_or_else(|| channel(&self.home, req.lang));
-        let resolved = self.resolve(req.lang, asked, channel)?;
-        self.install_release(
+        self.install_followed(
             req.lang,
-            &resolved,
+            asked,
+            channel,
             req.force,
-            Become::Default,
             req.updating,
             asked_channel,
         )
+        .map(|(_, out)| out)
+    }
+
+    /// Install the newest of `lang`'s `channel`, or the version `asked`.
+    /// Answers the release it was installed from with what was done.
+    ///
+    /// A stable release that runs its programs on a runtime idyllup does not
+    /// install -- Idyll 0.1.0-alpha, on Meadow's `meadow`, from before
+    /// Glade and Silo -- would leave an `idyll` that runs nothing, so while
+    /// the stable channel is followed such a release is passed over for the
+    /// newest nightly, which is followed from then on, and that is said. One
+    /// asked for by its version is installed with a warning, as before.
+    fn install_followed(
+        &mut self,
+        lang: Lang,
+        asked: Option<&str>,
+        channel: Channel,
+        force: bool,
+        updating: bool,
+        follow: Option<Channel>,
+    ) -> Result<(Resolved, Outcome), String> {
+        let resolved = self.resolve(lang, asked, channel)?;
+        let followed = asked.is_none_or(|a| Channel::named(a).is_some());
+        self.refuse_unrunnable = channel == Channel::Stable && followed;
+        self.unrunnable = false;
+        let installed =
+            self.install_release(lang, &resolved, force, Become::Default, updating, follow);
+        self.refuse_unrunnable = false;
+        match installed {
+            Err(e) if std::mem::take(&mut self.unrunnable) => {
+                self.warn(e);
+                self.info(format!(
+                    "installing the newest nightly {0} instead, and following the nightly \
+                     channel (`idyllup default stable` goes back to stable releases)",
+                    lang.name()
+                ));
+                let nightly = self.resolve(lang, None, Channel::Nightly)?;
+                let out = self.install_release(
+                    lang,
+                    &nightly,
+                    force,
+                    Become::Default,
+                    updating,
+                    Some(Channel::Nightly),
+                )?;
+                Ok((nightly, out))
+            }
+            installed => installed.map(|out| (resolved, out)),
+        }
     }
 
     /// Install the bundle, [`crate::lang::bundle`]: each language at
@@ -854,17 +911,9 @@ impl<'a> Manager<'a> {
                 None => None,
             };
             let ch = asked_channel.unwrap_or_else(|| channel(&self.home, lang));
-            let installed = self.resolve(lang, own, ch).and_then(|resolved| {
-                self.install_release(
-                    lang,
-                    &resolved,
-                    force,
-                    Become::Default,
-                    false,
-                    asked_channel,
-                )
-                .map(|out| (resolved, out))
-            });
+            // Its tools come from the release it was installed from: the
+            // nightly, where the stable one was passed over.
+            let installed = self.install_followed(lang, own, ch, force, false, asked_channel);
             let (resolved, out) = match installed {
                 Ok(done) => done,
                 Err(e) if lang == Lang::Idyll => return Err(e),
@@ -1626,16 +1675,33 @@ impl<'a> Manager<'a> {
                 unknown.push(n);
             }
         }
+        let known = || {
+            Lang::runtimes()
+                .map(|r| r.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if self.refuse_unrunnable && !unknown.is_empty() {
+            self.unrunnable = true;
+            let needs = unknown
+                .iter()
+                .map(|n| req.describe(n))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            return Err(format!(
+                "{} {name} needs {needs}, which is not a runtime idyllup installs (it knows \
+                 {}), so it could not run programs: it is not installed",
+                lang.name(),
+                known()
+            ));
+        }
         for n in unknown {
             self.warn(format!(
                 "{} {name} needs {}, which is not a runtime idyllup installs \
                  (it knows {}): install that yourself",
                 lang.name(),
                 req.describe(n),
-                Lang::runtimes()
-                    .map(|r| r.name())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                known()
             ));
         }
         let mut also = Vec::new();
