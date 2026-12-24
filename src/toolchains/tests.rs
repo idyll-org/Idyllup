@@ -705,7 +705,7 @@ fn a_build_kept_for_here_is_the_edges_own_once_that_has_it() {
 }
 
 #[test]
-fn an_update_to_an_edge_with_no_build_here_keeps_the_edge_installed() {
+fn an_update_to_an_edge_with_no_build_here_keeps_what_is_installed() {
     let fake = Fake::new();
     fake.glade(crate::EDGE_TAG, Some(EDGE_A), false);
     let mut h = Home::new("edge-none-kept");
@@ -728,8 +728,9 @@ fn an_update_to_an_edge_with_no_build_here_keeps_the_edge_installed() {
     fake.glade(NIGHTLY_TAG, Some(NIGHTLY_A), false);
     h.install(&fake, Lang::Glade, Some("nightly")).unwrap();
     set_channel(&h.home, Lang::Glade, Channel::Edge).unwrap();
-    let e = h.update(&fake, Lang::Glade).unwrap_err();
-    assert!(e.contains("has no build for"), "{e}");
+    assert!(!h.update(&fake, Lang::Glade).unwrap().changed);
+    assert_eq!(h.names(Lang::Glade), ["nightly-2026-11-28-84c9bd8"]);
+    assert_eq!(channel(&h.home, Lang::Glade), Channel::Edge);
 }
 
 #[test]
