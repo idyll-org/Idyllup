@@ -1,5 +1,5 @@
-# Throwaway: `idyllup update` on an Apple-silicon Mac against the real edge
-# release, with this branch's idyllup and with the published one.
+# Throwaway: moving an Apple-silicon Mac that follows edge from idyllup 0.1.1
+# to 0.1.2, against the real releases.
 name: probe edge mac
 on:
   push:
@@ -9,44 +9,22 @@ permissions:
 jobs:
   update:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
-    timeout-minutes: 30
+        os: [macos-latest, macos-15]
     env:
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: rustup update stable && cargo build
-      - name: What there is
-        run: |
-          uname -m; sw_vers -productVersion
-          for t in edge edge-aarch64-apple-darwin nightly; do
-            gh release view "$t" --repo idyll-org/idyll --json name,assets --jq '"\(.name): \([.assets[].name] | map(select(contains("apple"))) | join(" "))"' || true
-          done
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - name: The published idyllup, as on a Mac that follows edge
-        run: |
-          export IDYLL_HOME="$RUNNER_TEMP/home1"
-          sh scripts/idyllup-init.sh --no-modify-path >/dev/null 2>&1 || true
-          up="$IDYLL_HOME/bin/idyllup"
-          "$up" --version
-          "$up" install nightly --no-modify-path
+      - run: |
+          export IDYLL_HOME="$RUNNER_TEMP/home"
+          mkdir -p "$IDYLL_HOME/bin"; up="$IDYLL_HOME/bin/idyllup"
+          curl -fsSL -o "$RUNNER_TEMP/idyllup" https://github.com/idyll-org/idyllup/releases/download/v0.1.1/idyllup-aarch64-apple-darwin
+          chmod +x "$RUNNER_TEMP/idyllup"
+          "$RUNNER_TEMP/idyllup" install nightly --no-modify-path
           "$up" default edge
-          "$up" update; echo "update: exit $?"
+          echo "=== 0.1.1: update"; "$up" --version; "$up" update && r=0 || r=$?; echo "exit $r"
+          echo "=== update idyllup"; "$up" update idyllup && r=0 || r=$?; echo "exit $r"; "$up" --version
+          echo "=== 0.1.2: update"; "$up" update && r=0 || r=$?; echo "exit $r"
           "$IDYLL_HOME/bin/idyll" --version
-      - name: This branch's idyllup
-        if: always()
-        run: |
-          export IDYLL_HOME="$RUNNER_TEMP/home2"
-          up=target/debug/idyllup
-          $up install nightly --no-modify-path
-          $up default edge
-          $up update; echo "update: exit $?"
-          "$IDYLL_HOME/bin/idyll" --version
-          $up update; echo "again: exit $?"
-          $up list
