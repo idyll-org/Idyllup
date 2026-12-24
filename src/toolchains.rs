@@ -1425,13 +1425,12 @@ impl<'a> Manager<'a> {
         let asset = lang.asset(&self.target);
         if !release.may_have(&asset) {
             let why = self.no_build(lang, release, &asset);
-            // An update to a build that is not there yet leaves the one of
-            // the same channel that is: it is the newest to be had.
+            // An update to a build that is not there yet leaves the release
+            // installed: it still works, and a later update will find it.
             if updating
                 && !force
                 && let Some(have) = builds.iter().find(|b| b.default)
                 && have.channel().is_some()
-                && have.channel() == Channel::of_tag(&release.tag)
                 && in_bin(&self.home, have)
             {
                 self.warn(format!(
