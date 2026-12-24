@@ -16,7 +16,11 @@
 # Asset names carry no version, so the init script and idyllup itself find
 # them by the release's tag alone, and the newest by `/releases/latest`.
 # A manual run builds every target and publishes nothing: the binaries are
-# left as workflow artifacts.
+# left as workflow artifacts. The exception is a run on a version's tag with
+# `channel: stable`, which publishes it as a push of the tag does: what
+# `cut-release.yml` starts, for anyone who cannot push a tag but can start a
+# workflow (`gh workflow run cut-release.yml -f version=0.1.2`), since a tag
+# a workflow's token makes starts no workflow by itself.
 
 name: release
 
@@ -24,6 +28,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "`stable`, on a version's tag, publishes it; anything else publishes nothing"
+        type: string
+        default: none
 
 # Every job reads the repository and no more, but `release`, which says what
 # it may do besides: nothing that builds, and so runs crates' build scripts,
@@ -195,7 +204,7 @@ jobs:
   release:
     needs: [build]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.channel == 'stable')
     # The one job that writes: the release, and the attestation of what it
     # holds.
     permissions:
