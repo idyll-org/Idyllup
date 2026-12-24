@@ -507,6 +507,15 @@ impl Channel {
         }
     }
 
+    /// The tag the channel's newest build *for `target`* is kept under,
+    /// `edge-aarch64-apple-darwin`: a release under [`Channel::tag`] is
+    /// published as soon as most targets are built, so that one whose build
+    /// comes later (Apple silicon's, which waits for a runner) may not be
+    /// in it yet. It moves too, and its release is named as the channel's is.
+    pub fn target_tag(self, target: &str) -> Option<String> {
+        self.tag().map(|tag| format!("{tag}-{target}"))
+    }
+
     /// The channel whose moving tag `tag` is: `nightly`, `edge`.
     pub fn of_tag(tag: &str) -> Option<Channel> {
         Channel::ALL.into_iter().find(|c| c.tag() == Some(tag))

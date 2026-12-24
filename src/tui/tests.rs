@@ -1202,6 +1202,27 @@ fn the_bundle_from_the_window_says_what_became_of_each_tool() {
 }
 
 #[test]
+fn a_channel_with_no_build_here_yet_is_shown_as_the_newest_that_has_one() {
+    let fake = Fake::new();
+    fake.glade("edge", Some("nightly 2026-12-14 9fc9b24"), false);
+    fake.lacks_build(Lang::Glade, "edge");
+    let kept = crate::Channel::Edge.target_tag(TARGET).unwrap();
+    fake.glade(&kept, Some("nightly 2026-12-12 8e4f814"), false);
+    let Looked::Said { newest, .. } = newest(&fake, Some(TARGET)) else {
+        panic!("nothing was looked up");
+    };
+    let edge = newest
+        .iter()
+        .find(|n| n.repo == Lang::Glade.repo() && n.channel == crate::Channel::Edge)
+        .unwrap();
+    assert_eq!(edge.release.tag, "edge");
+    assert_eq!(
+        edge.release.name.as_deref(),
+        Some("nightly 2026-12-12 8e4f814")
+    );
+}
+
+#[test]
 fn newest_releases_are_marked_recommended_and_latest_and_offered_when_not_installed() {
     let fake = crate::toolchains::tests::every_tool();
     let home = scratch_dir("idyllup-tui-newest").unwrap();
@@ -1211,7 +1232,7 @@ fn newest_releases_are_marked_recommended_and_latest_and_offered_when_not_instal
     };
     run(&home, &fake, op).0.unwrap();
     let mut app = App::new(&home, Some(TARGET));
-    app.looked(newest(&fake));
+    app.looked(newest(&fake, Some(TARGET)));
     let stable = row_of(
         &app,
         |r| matches!(r, Row::Build(b, _) if b.lang == Lang::Idyll),

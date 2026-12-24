@@ -604,6 +604,9 @@ impl Request {
 struct Resolved {
     release: Release,
     doubt: Option<String>,
+    /// The tag its files are downloaded from, where that is not the
+    /// release's own: see [`kept_build`].
+    from: Option<String>,
 }
 
 impl From<Release> for Resolved {
@@ -611,8 +614,46 @@ impl From<Release> for Resolved {
         Resolved {
             release,
             doubt: None,
+            from: None,
         }
     }
+}
+
+/// `channel`'s newest build of `lang` for `target`, where the channel's
+/// newest release, `newest`, does not hold one yet: the release kept for that
+/// target alone ([`Channel::target_tag`]), and the tag it is under. `None`
+/// where `newest` holds one, or nothing is kept.
+///
+/// It is answered as the channel's own release is, under the channel's tag,
+/// since that is what it was, and what it is again once `newest` is given its
+/// build for `target`: the two are then one build, and not installed twice.
+pub(crate) fn kept_build(
+    releases: &dyn Releases,
+    lang: Lang,
+    channel: Channel,
+    target: &str,
+    newest: &Release,
+) -> Result<Option<(Release, String)>, LookupError> {
+    let asset = lang.asset(target);
+    let Some(tag) = channel.target_tag(target) else {
+        return Ok(None);
+    };
+    if newest.may_have(&asset) {
+        return Ok(None);
+    }
+    let kept = match releases.lookup(lang.repo(), Some(&tag)) {
+        Ok(kept) => kept,
+        Err(LookupError::Missing(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !kept.may_have(&asset) || kept.name.as_deref().and_then(dated).is_none() {
+        return Ok(None);
+    }
+    let release = Release {
+        tag: newest.tag.clone(),
+        ..kept
+    };
+    Ok(Some((release, tag)))
 }
 
 /// What an install did.
@@ -1232,10 +1273,7 @@ impl<'a> Manager<'a> {
                 // what a moving one is told apart by, so why it would not
                 // answer is kept.
                 match self.releases.lookup(repo, Some(&tag)) {
-                    Ok(release) => Ok(Resolved {
-                        release,
-                        doubt: None,
-                    }),
+                    Ok(release) => Ok(release.into()),
                     Err(LookupError::Missing(e)) => Err(e),
                     // Stopped by the person who asked: not a reason to go on
                     // without what GitHub would have said.
@@ -1243,6 +1281,7 @@ impl<'a> Manager<'a> {
                     Err(LookupError::Failed(e)) => Ok(Resolved {
                         release: Release::tagged(&tag),
                         doubt: Some(e),
+                        from: None,
                     }),
                 }
             }
@@ -1263,7 +1302,21 @@ impl<'a> Manager<'a> {
                     "latest {ch} build is {}",
                     crate::ui::bold(shown_name(tag, &name))
                 ));
-                Ok(r.into())
+                match kept_build(self.releases, lang, channel, &self.target, &r)? {
+                    None => Ok(r.into()),
+                    Some((release, from)) => {
+                        self.info(format!(
+                            "it has no build for {} yet; the newest {ch} build that has is {}",
+                            self.target,
+                            crate::ui::bold(Build::of_release(lang, &release).describe())
+                        ));
+                        Ok(Resolved {
+                            release,
+                            doubt: None,
+                            from: Some(from),
+                        })
+                    }
+                }
             }
             _ => {
                 self.info("checking for the latest release");
@@ -1371,7 +1424,32 @@ impl<'a> Manager<'a> {
 
         let asset = lang.asset(&self.target);
         if !release.may_have(&asset) {
-            return Err(self.no_build(lang, release, &asset));
+            let why = self.no_build(lang, release, &asset);
+            // An update to a build that is not there yet leaves the one of
+            // the same channel that is: it is the newest to be had.
+            if updating
+                && !force
+                && let Some(have) = builds.iter().find(|b| b.default)
+                && have.channel().is_some()
+                && have.channel() == Channel::of_tag(&release.tag)
+                && in_bin(&self.home, have)
+            {
+                self.warn(format!(
+                    "{why}, so {} {} is kept: update again later",
+                    lang.name(),
+                    have.name
+                ));
+                return Ok(Outcome {
+                    build: have.clone(),
+                    changed: false,
+                    idyllup: false,
+                    also: Vec::new(),
+                    removed: Vec::new(),
+                    notes: Vec::new(),
+                    repaired: false,
+                });
+            }
+            return Err(why);
         }
         let to_default = role == Become::Default || !had_default;
         let before = crate::version_of(&self.bin().join(lang.exe()));
@@ -1402,9 +1480,12 @@ impl<'a> Manager<'a> {
         let say = &mut self.say;
         let unpacked = self
             .releases
-            .fetch(lang.repo(), &release.tag, &asset, &mut |d| {
-                say(Note::Download(d))
-            })
+            .fetch(
+                lang.repo(),
+                resolved.from.as_deref().unwrap_or(&release.tag),
+                &asset,
+                &mut |d| say(Note::Download(d)),
+            )
             .map_err(|e| match &resolved.doubt {
                 Some(doubt) => format!(
                     "{e}\nGitHub would not say what the {} release is, either: {doubt}",
