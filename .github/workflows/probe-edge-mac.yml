@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-latest]
     timeout-minutes: 30
     env:
       GITHUB_TOKEN: ${{ github.token }}
@@ -29,14 +29,24 @@ jobs:
           done
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: nightly, then edge, then update
+      - name: The published idyllup, as on a Mac that follows edge
         run: |
-          export IDYLL_HOME="$RUNNER_TEMP/home"
+          export IDYLL_HOME="$RUNNER_TEMP/home1"
+          sh scripts/idyllup-init.sh --no-modify-path >/dev/null 2>&1 || true
+          up="$IDYLL_HOME/bin/idyllup"
+          "$up" --version
+          "$up" install nightly --no-modify-path
+          "$up" default edge
+          "$up" update; echo "update: exit $?"
+          "$IDYLL_HOME/bin/idyll" --version
+      - name: This branch's idyllup
+        if: always()
+        run: |
+          export IDYLL_HOME="$RUNNER_TEMP/home2"
           up=target/debug/idyllup
           $up install nightly --no-modify-path
-          $up install edge --no-modify-path && first=0 || first=$?
-          echo "install edge: exit $first"
-          $up default edge || true
+          $up default edge
           $up update; echo "update: exit $?"
           "$IDYLL_HOME/bin/idyll" --version
+          $up update; echo "again: exit $?"
           $up list
