@@ -66,6 +66,7 @@ idyllup default nightly      # follow the nightly builds from now on
 idyllup list                 # every toolchain installed
 idyllup remove idyll <tc>    # take one away
 idyllup show                 # what is installed, and where
+idyllup which                # the path to the idyll it runs, or `which glade`
 idyllup vscode               # Idyll's VS Code extension, and the server it runs
 idyllup tui                  # all of it, in a window
 idyllup uninstall            # remove what idyllup put in place, and the PATH entry
@@ -79,28 +80,28 @@ Where a channel's newest release has no build for your machine yet (an
 Apple-silicon build may come a little after the rest), the newest build of the
 channel that there is for it, kept under the tag `<channel>-<target>`, is
 installed instead, and that is said.
-A stable Idyll that runs its programs on a runtime idyllup does not install
-(Idyll 0.1.0-alpha, which needs Meadow's `meadow`) is passed over for the
-newest nightly, which is then followed; `idyllup default stable` goes back.
+A stable Idyll that runs its programs on a runtime idyllup does not install is
+passed over for the newest nightly, which is then followed; `idyllup default
+stable` goes back.
 
 | tool        | from               | what it is                                         |
 | ----------- | ------------------ | -------------------------------------------------- |
 | `idyll`     | `idyll-org/Idyll`  | the language: compiler, build tool, language server |
-| `idyll-fmt` | `idyll-org/Idyll`  | the formatter on its own (not yet published)        |
+| `idyll-fmt` | `idyll-org/Idyll`  | the formatter on its own                            |
 | `glade`     | `idyll-org/Glade`  | the runtime Idyll runs programs on: bytecode and a JIT |
 | `silo`      | `idyll-org/Silo`   | the native runtime release builds use              |
 | `idyllup`   | `idyll-org/Idyllup`| this installer, updated on its own                 |
 
 `idyllup install bundle` installs Idyll and the tools of its release in one
-step; a tool no release publishes yet is passed over, and said to be.
+step; a tool the release does not hold is passed over, and said to be.
 
 ## Runtimes
 
 Idyll programs run on two runtimes, each released from a repository of its
 own: Glade (`glade`, idyll-org/Glade), which the REPL and debug builds run
 on, and Silo (`silo`, idyll-org/Silo), which release builds are compiled
-with. Each publishes a nightly under the tag `nightly`, named
-`nightly <day> <commit>` as Idyll's is, with one archive per target,
+with. Each publishes under the channel tags Idyll does, its nightly under
+`nightly` and named `nightly <day> <commit>`, with one archive per target,
 `glade-<target>.tar.gz` and `silo-<target>.tar.gz` (`.zip` on Windows),
 each holding the one executable.
 
@@ -112,6 +113,9 @@ glade nightly 2026-12-21     a nightly glade, built that day or later
 silo nightly 2026-12-21      a nightly silo, built that day or later
 silo 0.1.0                   (or) a stable silo, 0.1.0 or later
 ```
+
+A `nightly` line is met by an edge build of that day too, and a stable build
+only by a line with a version.
 
 Installing an Idyll installs what its `requires` names: for each runtime, a
 build already installed that meets it, or else the newest of the runtime's
@@ -154,12 +158,13 @@ keeps its own things in:
   bin/          on the PATH: idyllup, and each tool's default toolchain
   env           the PATH line shell profiles source
   toolchains/   every toolchain installed, by tool and name
-  git/ cache/ std/ learn/ src/     idyll's own, which idyllup leaves alone
+  git/ cache/   idyll's: fetched dependencies, the compiled standard library
+  lib/          the runtimes': the libraries they build programs with
+  src/          the checkout Idyll's own install script builds from
 ```
 
-`idyllup uninstall` takes away only what it put there, and leaves what `idyll`
-keeps (fetched dependencies, the compiled standard library, a learner's
-progress). It works with an `idyll` built from source by Idyll's
+`idyllup uninstall` takes away only what it put there, and leaves the last
+three lines be. It works with an `idyll` built from source by Idyll's
 `scripts/install.sh`, which installs into the same `bin` and writes the same
 `env` file: such an `idyll` is listed as `legacy` until a release takes its
 place.
