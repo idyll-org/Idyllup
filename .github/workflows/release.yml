@@ -132,10 +132,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # On the oldest Ubuntu there is a runner for: a program linked
+          # against a newer glibc than a system has says so each time it
+          # starts there, or does not start. When GitHub retires this
+          # runner, build in a container of an old enough system instead.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-22.04
             linker: aarch64-linux-gnu-gcc
             apt: gcc-aarch64-linux-gnu
           - target: x86_64-apple-darwin
