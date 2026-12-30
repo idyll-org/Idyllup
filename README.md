@@ -83,6 +83,11 @@ installed instead, and that is said.
 A stable Idyll that runs its programs on a runtime idyllup does not install is
 passed over for the newest nightly, which is then followed; `idyllup default
 stable` goes back.
+So is a stable release with no build for your machine at all (0.1.0-alpha has
+none for Android), where no Idyll is installed and stable was not asked for by
+name: the newest nightly that has a build for it is installed and followed, or
+failing that the newest edge, and that is said. `idyllup install stable` still
+asks for stable, and says how to take a nightly instead.
 
 | tool        | from               | what it is                                         |
 | ----------- | ------------------ | -------------------------------------------------- |

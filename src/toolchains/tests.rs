@@ -3103,3 +3103,141 @@ fn a_stable_idyll_on_meadow_asked_for_by_its_version_is_still_installed() {
     assert!(out.also.is_empty());
     assert!(h.said().contains("install that yourself"), "{}", h.said());
 }
+
+/// A stable Idyll with no build for this machine -- as 0.1.0-alpha has
+/// none for Android -- beside a nightly and an edge that each have one, and
+/// a Glade for them.
+fn stable_without_a_build_here() -> Fake {
+    let fake = Fake::new();
+    fake.glade(NIGHTLY_TAG, Some(NIGHTLY_A), false);
+    let req = Some("glade nightly 2026-11-27\n");
+    fake.idyll("v0.1.0-alpha", IDYLL_STABLE_NAME, req);
+    fake.lacks_build(Lang::Idyll, "v0.1.0-alpha");
+    fake.idyll(NIGHTLY_TAG, IDYLL_NIGHTLY_NAME, req);
+    fake.idyll(crate::EDGE_TAG, EDGE_A, req);
+    fake
+}
+
+#[test]
+fn a_stable_release_with_no_build_here_is_passed_over_for_the_nightly_and_said() {
+    let fake = stable_without_a_build_here();
+    let mut h = Home::new("stable-no-build");
+    let out = h.install(&fake, Lang::Idyll, None).unwrap();
+    assert_eq!(out.build.name, "nightly-2026-12-04-924dad4");
+    assert_eq!(h.names(Lang::Idyll), ["nightly-2026-12-04-924dad4"]);
+    assert_eq!(
+        read(&h.bin().join(exe("idyll"))),
+        format!("idyll {IDYLL_NIGHTLY_NAME}")
+    );
+    // Followed from then on, as a stable passed over for running on Meadow
+    // is: an update brings newer nightlies, and stable is gone back to by
+    // asking for it.
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Nightly);
+    let said = h.said();
+    assert!(
+        said.contains(&format!("has no build for {TARGET}")),
+        "{said}"
+    );
+    assert!(
+        said.contains("installing the newest nightly idyll instead"),
+        "{said}"
+    );
+    assert!(said.contains("idyllup default stable"), "{said}");
+
+    // An update after it stays on the nightly, and finds nothing new.
+    let again = h.update(&fake, Lang::Idyll).unwrap();
+    assert!(!again.changed);
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Nightly);
+}
+
+#[test]
+fn a_stable_release_with_no_build_here_falls_back_to_the_edge_when_the_nightly_has_none() {
+    let fake = stable_without_a_build_here();
+    fake.lacks_build(Lang::Idyll, NIGHTLY_TAG);
+    let mut h = Home::new("stable-no-build-edge");
+    let out = h.install(&fake, Lang::Idyll, None).unwrap();
+    assert_eq!(out.build.name, "edge-2026-12-12-8e4f814");
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Edge);
+    let said = h.said();
+    assert!(said.contains("the newest nightly has none"), "{said}");
+    assert!(
+        said.contains("installing the newest edge idyll instead"),
+        "{said}"
+    );
+}
+
+#[test]
+fn with_no_build_here_on_any_channel_nothing_is_installed_and_each_is_said() {
+    let fake = stable_without_a_build_here();
+    fake.lacks_build(Lang::Idyll, NIGHTLY_TAG);
+    fake.lacks_build(Lang::Idyll, crate::EDGE_TAG);
+    let mut h = Home::new("stable-no-build-anywhere");
+    let e = h.install(&fake, Lang::Idyll, None).unwrap_err();
+    assert!(e.contains(&format!("has no build for {TARGET}")), "{e}");
+    assert!(e.contains("nor does the newest nightly or edge"), "{e}");
+    assert!(h.names(Lang::Idyll).is_empty());
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Stable);
+}
+
+#[test]
+fn stable_asked_for_by_name_with_no_build_here_is_not_passed_over_but_says_how() {
+    let fake = stable_without_a_build_here();
+    let mut h = Home::new("stable-asked-no-build");
+    let e = h.install(&fake, Lang::Idyll, Some("stable")).unwrap_err();
+    assert!(e.contains(&format!("has no build for {TARGET}")), "{e}");
+    assert!(e.contains("`idyllup install nightly`"), "{e}");
+    assert!(h.names(Lang::Idyll).is_empty());
+
+    // Nor is a version asked for.
+    let e = h
+        .install(&fake, Lang::Idyll, Some("0.1.0-alpha"))
+        .unwrap_err();
+    assert!(e.contains(&format!("has no build for {TARGET}")), "{e}");
+    assert!(h.names(Lang::Idyll).is_empty());
+}
+
+#[test]
+fn an_update_of_an_installed_stable_whose_newest_has_no_build_here_keeps_it() {
+    // The fallback is for a machine with no Idyll: one with a stable
+    // installed keeps it until the newer stable has a build for it.
+    let fake = Fake::new();
+    fake.glade(NIGHTLY_TAG, Some(NIGHTLY_A), false);
+    let req = Some("glade nightly 2026-11-27\n");
+    fake.idyll("v0.1.0", "stable 0.1.0 2026-12-20 aaaaaaa", req);
+    fake.idyll(NIGHTLY_TAG, IDYLL_NIGHTLY_NAME, req);
+    let mut h = Home::new("stable-update-no-build");
+    h.install(&fake, Lang::Idyll, None).unwrap();
+    assert_eq!(
+        h.default_name(Lang::Idyll).unwrap(),
+        "stable-0.1.0-2026-12-20-aaaaaaa"
+    );
+    fake.idyll("v0.2.0", "stable 0.2.0 2026-12-28 bbbbbbb", req);
+    fake.lacks_build(Lang::Idyll, "v0.2.0");
+    let out = h.update(&fake, Lang::Idyll).unwrap();
+    assert!(!out.changed);
+    assert_eq!(
+        h.default_name(Lang::Idyll).unwrap(),
+        "stable-0.1.0-2026-12-20-aaaaaaa"
+    );
+    assert_eq!(channel(&h.home, Lang::Idyll), Channel::Stable);
+}
+
+#[test]
+fn the_bundle_on_a_stable_with_no_build_here_takes_its_tools_from_the_nightly() {
+    let fake = stable_without_a_build_here();
+    fake.idyll_fmt(NIGHTLY_TAG, IDYLL_NIGHTLY_NAME);
+    let mut h = Home::new("bundle-stable-no-build");
+    let bundled = h.run(&fake, |m| m.install_bundle(None, false)).unwrap();
+    let said = steps(&bundled);
+    assert_eq!(
+        said,
+        [
+            ("idyll", "installed nightly-2026-12-04-924dad4".to_string()),
+            (
+                "idyll-fmt",
+                "installed nightly-2026-12-04-924dad4".to_string()
+            ),
+        ]
+    );
+    assert!(bundled.failed().is_empty());
+}
