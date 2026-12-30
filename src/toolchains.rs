@@ -885,6 +885,12 @@ impl<'a> Manager<'a> {
         follow: Option<Channel>,
     ) -> Result<(Resolved, Outcome), String> {
         let resolved = self.resolve(lang, asked, channel)?;
+        if channel == Channel::Stable
+            && let Some(fallen_back) =
+                self.stable_has_no_build(lang, asked, &resolved, force, updating)
+        {
+            return fallen_back;
+        }
         let followed = asked.is_none_or(|a| Channel::named(a).is_some());
         self.refuse_unrunnable = channel == Channel::Stable && followed;
         self.unrunnable = false;
@@ -912,6 +918,81 @@ impl<'a> Manager<'a> {
             }
             installed => installed.map(|out| (resolved, out)),
         }
+    }
+
+    /// What is done where the stable release `resolved` of `lang` has no
+    /// build for this machine, or `None` where it has one and is installed
+    /// as usual.
+    ///
+    /// Stable lags: an experimental target's builds -- Android's -- may come
+    /// after the newest stable release was cut, and leaving such a machine
+    /// with no Idyll at all, when the nightly has one, helps no one. So
+    /// where stable is only the channel followed, not asked for, and no
+    /// build of `lang` is installed, the newest nightly with a build here is
+    /// installed in its place, or failing that the newest edge, and that
+    /// channel followed from then on -- as a stable that would run nothing
+    /// is passed over in [`Manager::install_followed`] -- and all of it is
+    /// said. `idyllup default stable` goes back.
+    ///
+    /// Stable asked for by name, or a version asked for, is not passed
+    /// over, and the error says how to have a nightly. Nor is it where a
+    /// build is installed already: an update keeps it until the newer
+    /// stable has a build here, as an update to any build not there yet
+    /// does.
+    fn stable_has_no_build(
+        &mut self,
+        lang: Lang,
+        asked: Option<&str>,
+        resolved: &Resolved,
+        force: bool,
+        updating: bool,
+    ) -> Option<Result<(Resolved, Outcome), String>> {
+        let asset = lang.asset(&self.target);
+        if resolved.release.may_have(&asset) || lang.not_yet().is_some() {
+            return None;
+        }
+        let why = self.no_build(lang, &resolved.release, &asset);
+        if asked == Some(Channel::Stable.name()) {
+            return Some(Err(format!(
+                "{why}. `idyllup install nightly` installs the newest nightly build, \
+                 which may have one"
+            )));
+        }
+        if asked.is_some() || installed(&self.home, lang).iter().any(|b| b.default) {
+            return None;
+        }
+        let mut looked = Vec::new();
+        for ch in [Channel::Nightly, Channel::Edge] {
+            let r = match self.resolve(lang, None, ch) {
+                Ok(r) if r.release.may_have(&asset) => r,
+                Ok(_) => {
+                    looked.push(format!("the newest {} has none either", ch.name()));
+                    continue;
+                }
+                Err(e) => {
+                    looked.push(format!("the {} could not be looked up ({e})", ch.name()));
+                    continue;
+                }
+            };
+            self.warn(&why);
+            for l in &looked {
+                self.info(l);
+            }
+            self.info(format!(
+                "installing the newest {0} {1} instead, and following the {0} channel \
+                 (`idyllup default stable` goes back to stable releases, once one has \
+                 a build for {2})",
+                ch.name(),
+                lang.name(),
+                self.target
+            ));
+            let out = self.install_release(lang, &r, force, Become::Default, updating, Some(ch));
+            return Some(out.map(|out| (r, out)));
+        }
+        Some(Err(format!(
+            "{why}; nor does the newest nightly or edge build: {}",
+            looked.join("; ")
+        )))
     }
 
     /// Install the bundle, [`crate::lang::bundle`]: each language at
