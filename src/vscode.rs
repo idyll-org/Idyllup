@@ -348,8 +348,9 @@ pub fn install(
             "downloading {asset} from the {} release of {repo}",
             release.tag
         )));
-        let (_dir, file) =
-            releases.download(repo, &release.tag, &asset, &mut |d| say(Note::Download(d)))?;
+        let (_dir, file) = releases.download(repo, &release.tag, &asset, &mut |d| {
+            say(Note::Download("extension".to_string(), d))
+        })?;
         check(&file)?;
         match editor {
             Some(ed) => {

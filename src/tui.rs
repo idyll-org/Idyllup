@@ -949,13 +949,20 @@ impl App {
         match note {
             Note::Info(s) => self.say(Level::Info, s),
             Note::Warn(s) => self.say(Level::Warn, s),
-            Note::Download(Download::Started(total)) => self.download = Some((0, total)),
-            Note::Download(Download::Got(n)) => {
+            Note::Installed { component, size } => self.say(
+                Level::Info,
+                format!(
+                    "installed component '{component}' ({})",
+                    crate::ui::size(size)
+                ),
+            ),
+            Note::Download(_, Download::Started(total)) => self.download = Some((0, total)),
+            Note::Download(_, Download::Got(n)) => {
                 if let Some((done, _)) = &mut self.download {
                     *done = n;
                 }
             }
-            Note::Download(Download::Finished(n)) => {
+            Note::Download(_, Download::Finished(n)) => {
                 let total = self.download.and_then(|(_, t)| t);
                 self.download = None;
                 self.say(
@@ -970,8 +977,16 @@ impl App {
                     },
                 );
             }
-            Note::Download(Download::Abandoned) => self.download = None,
-            Note::Download(Download::Unchecked) => self.say(Level::Warn, crate::release::UNCHECKED),
+            // Unpacking is quick beside the download, and the TUI says it
+            // as done once the component is installed.
+            Note::Download(
+                _,
+                Download::Unpacking(_) | Download::Unpacked(_) | Download::Opened,
+            ) => {}
+            Note::Download(_, Download::Abandoned) => self.download = None,
+            Note::Download(_, Download::Unchecked) => {
+                self.say(Level::Warn, crate::release::UNCHECKED)
+            }
         }
     }
 

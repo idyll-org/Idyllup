@@ -92,11 +92,17 @@ fn an_install_says_how_its_download_goes_and_what_it_did() {
         )
     );
     assert!(
-        notes.contains(&Note::Download(Download::Started(Some(100)))),
+        notes.contains(&Note::Download(
+            "idyll".to_string(),
+            Download::Started(Some(100))
+        )),
         "{notes:?}"
     );
     assert!(
-        notes.contains(&Note::Download(Download::Finished(100))),
+        notes.contains(&Note::Download(
+            "idyll".to_string(),
+            Download::Finished(100)
+        )),
         "{notes:?}"
     );
     assert_eq!(names(&home), ["stable-0.5.0"]);
@@ -296,14 +302,23 @@ fn a_download_is_drawn_as_it_goes_and_logged_when_done() {
     let home = scratch_dir("idyllup-tui-download").unwrap();
     let mut app = App::new(&home, Some(TARGET));
     app.running = Some(Op::Update { lang: Lang::Idyll });
-    app.note(Note::Download(Download::Started(Some(4 * 1024 * 1024))));
-    app.note(Note::Download(Download::Got(1024 * 1024)));
+    app.note(Note::Download(
+        "idyll".to_string(),
+        Download::Started(Some(4 * 1024 * 1024)),
+    ));
+    app.note(Note::Download(
+        "idyll".to_string(),
+        Download::Got(1024 * 1024),
+    ));
     assert_eq!(app.download, Some((1024 * 1024, Some(4 * 1024 * 1024))));
     let text = screen(&app);
     assert!(text.contains("1.0 MiB / 4.0 MiB"), "{text}");
     assert!(text.contains("updating idyll..."), "{text}");
 
-    app.note(Note::Download(Download::Finished(4 * 1024 * 1024)));
+    app.note(Note::Download(
+        "idyll".to_string(),
+        Download::Finished(4 * 1024 * 1024),
+    ));
     assert_eq!(app.download, None);
     assert!(
         app.log.iter().any(|(_, s)| s == "downloaded 4.0 MiB"),

@@ -5,7 +5,7 @@
 //! only job is to install another one should not carry a TLS stack to do it.
 
 use super::{Scratch, scratch_in, valid_tag};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
@@ -314,6 +314,14 @@ pub enum Download {
     Got(u64),
     /// It is done: this many bytes.
     Finished(u64),
+    /// What was downloaded is being unpacked, to this many bytes where the
+    /// archive says.
+    Unpacking(Option<u64>),
+    /// This many bytes of it have been unpacked. Told often, as
+    /// [`Download::Got`] is.
+    Unpacked(u64),
+    /// It is unpacked.
+    Opened,
     /// It failed, and an error follows.
     Abandoned,
     /// The release lists no `SHA256SUMS`, so what is about to be downloaded
@@ -470,7 +478,7 @@ pub fn fetch(
     progress: &mut dyn FnMut(Download),
 ) -> Result<(Scratch, u64), String> {
     let (dir, archive, fetched) = download(repo, tag, asset, home, None, cancel, progress)?;
-    open(&archive, &dir)?;
+    open_telling(&archive, &dir, progress)?;
     // What is installed is looked for by name under `dir`; the archive
     // itself is not part of what it holds.
     let _ = std::fs::remove_file(&archive);
@@ -855,8 +863,124 @@ fn download_command(file: &Path, url: &str, max: Option<u64>) -> Result<Command,
 /// Unpack the downloaded `archive` into `dir`, and refuse what it held
 /// unless it is all plain files and directories ([`contained`]).
 pub fn open(archive: &Path, dir: &Path) -> Result<(), String> {
-    unpack(archive, dir)?;
-    contained(dir)
+    open_telling(archive, dir, &mut |_| {})
+}
+
+/// [`open`], telling `progress` how far the unpacking has got: how much
+/// the archive says it unpacks to ([`unpacked_size`]), and as it goes, how
+/// much has been written ([`written`]) -- which is what a bar needs, and
+/// works the same with every `tar`, where asking it to say each file would
+/// not.
+pub fn open_telling(
+    archive: &Path,
+    dir: &Path,
+    progress: &mut dyn FnMut(Download),
+) -> Result<(), String> {
+    progress(Download::Unpacking(unpacked_size(archive)));
+    let opened = unpack(archive, dir, &mut |n| progress(Download::Unpacked(n)))
+        .and_then(|()| contained(dir));
+    progress(match opened {
+        Ok(()) => Download::Opened,
+        Err(_) => Download::Abandoned,
+    });
+    opened
+}
+
+/// How many bytes `archive` unpacks to, where it says: a gzip says at its
+/// end how long what it holds is -- a `.tar.gz` holds a tar, so a little
+/// more than its files -- and a zip lists each file's length in its
+/// directory. `None` for anything else, or what cannot be read.
+fn unpacked_size(archive: &Path) -> Option<u64> {
+    let mut file = std::fs::File::open(archive).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    match magic {
+        [0x1f, 0x8b, ..] => {
+            // ISIZE: the length, modulo 2^32, which no release comes near.
+            let mut isize = [0u8; 4];
+            file.seek(SeekFrom::End(-4)).ok()?;
+            file.read_exact(&mut isize).ok()?;
+            Some(u64::from(u32::from_le_bytes(isize))).filter(|&n| n > 0)
+        }
+        [b'P', b'K', 3, 4] => zip_size(&mut file),
+        _ => None,
+    }
+}
+
+/// The sum of the lengths a zip's central directory gives its files.
+/// A zip64, which marks its lengths as too large to say here, says nothing.
+fn zip_size(file: &mut std::fs::File) -> Option<u64> {
+    const END: &[u8] = b"PK\x05\x06";
+    const ENTRY: &[u8] = b"PK\x01\x02";
+    let u16_at = |b: &[u8], i: usize| -> Option<u64> {
+        Some(u64::from(u16::from_le_bytes(
+            b.get(i..i + 2)?.try_into().ok()?,
+        )))
+    };
+    let u32_at = |b: &[u8], i: usize| -> Option<u64> {
+        Some(u64::from(u32::from_le_bytes(
+            b.get(i..i + 4)?.try_into().ok()?,
+        )))
+    };
+    // The end record is the last 22 bytes, or before a comment of at most
+    // 65,535.
+    let len = file.metadata().ok()?.len();
+    let tail = len.min(22 + 65_535);
+    file.seek(SeekFrom::End(-(tail as i64))).ok()?;
+    let mut end = vec![0u8; tail as usize];
+    file.read_exact(&mut end).ok()?;
+    let at = end.windows(4).rposition(|w| w == END)?;
+    let size = u32_at(&end, at + 12)?;
+    let offset = u32_at(&end, at + 16)?;
+    if size == 0xFFFF_FFFF || offset == 0xFFFF_FFFF || offset + size > len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut dir = vec![0u8; size as usize];
+    file.read_exact(&mut dir).ok()?;
+    let (mut total, mut i) = (0u64, 0usize);
+    while i + 46 <= dir.len() {
+        if dir.get(i..i + 4)? != ENTRY {
+            return None;
+        }
+        let unpacked = u32_at(&dir, i + 24)?;
+        if unpacked == 0xFFFF_FFFF {
+            return None;
+        }
+        total += unpacked;
+        let rest = u16_at(&dir, i + 28)? + u16_at(&dir, i + 30)? + u16_at(&dir, i + 32)?;
+        i += 46 + rest as usize;
+    }
+    Some(total).filter(|&n| n > 0)
+}
+
+/// How many bytes of files are under `dir` but `archive`, which is
+/// unpacked where it was downloaded: how far an unpacking into it has got.
+/// Links are not followed, and the walk is bounded as [`contained`]'s is:
+/// what is too large to walk is answered in part.
+fn written(dir: &Path, archive: &Path) -> u64 {
+    let (mut total, mut seen) = (0u64, 0usize);
+    let mut todo = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((here, depth)) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&here) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return total;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.is_file() && entry.path() != archive {
+                total += meta.len();
+            } else if meta.is_dir() && depth < MAX_DEPTH {
+                todo.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    total
 }
 
 /// How long the file at `url` is, when the server says.
@@ -898,20 +1022,50 @@ fn lengths(headers: &str) -> Option<u64> {
 /// both refuse a member named with `..` or an absolute path unless told
 /// otherwise, and nothing here tells them. [`contained`] then checks what
 /// they made.
-fn unpack(archive: &Path, dir: &Path) -> Result<(), String> {
+///
+/// While it runs, `written` is told how many bytes are in `dir`, ten times
+/// a second.
+fn unpack(archive: &Path, dir: &Path, written: &mut dyn FnMut(u64)) -> Result<(), String> {
     // `tar` reads zip files on Windows, where it is bsdtar.
-    let out = Command::new(tool("tar")?)
+    let mut child = Command::new(tool("tar")?)
         .arg("-xf")
         .arg(archive)
         .arg("-C")
         .arg(dir)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("could not run tar: {e}"))?;
-    if !out.status.success() {
+    // Read as it comes, so that a `tar` with much to say cannot fill the
+    // pipe and wait on it.
+    let said = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = err.read_to_end(&mut said);
+            said
+        })
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                written(self::written(dir, archive));
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("could not wait for tar: {e}"));
+            }
+        }
+    };
+    let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
+    if !status.success() {
         return Err(format!(
             "could not unpack {}: {}",
             archive.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            String::from_utf8_lossy(&said).trim()
         ));
     }
     Ok(())
@@ -1126,13 +1280,150 @@ mod tests {
             .unwrap();
         assert!(made.success());
         let into = crate::scratch_dir("idyllup-archive-into").unwrap();
-        unpack(&archive, &into).unwrap();
+        unpack(&archive, &into, &mut |_| {}).unwrap();
         contained(&into).unwrap();
         assert_eq!(find(&into, &exe), Some(into.join(&exe)));
         assert_eq!(
             std::fs::read_to_string(find(&into, "requires").unwrap()).unwrap(),
             "glade nightly 2026-11-27\n"
         );
+    }
+
+    /// A `.tar.gz` holding `files`, each of the bytes given, made by `tar`
+    /// from the directory it answers first.
+    fn tar_gz(name: &str, files: &[(&str, &[u8])]) -> (Scratch, Scratch, PathBuf) {
+        let src = crate::scratch_dir(&format!("idyllup-{name}-src")).unwrap();
+        for (file, bytes) in files {
+            std::fs::write(src.join(file), bytes).unwrap();
+        }
+        let out = crate::scratch_dir(&format!("idyllup-{name}")).unwrap();
+        let archive = out.join(format!("{name}.tar.gz"));
+        let made = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&*src)
+            .args(files.iter().map(|(f, _)| f))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        (src, out, archive)
+    }
+
+    /// A zip holding `files`, stored, laid out as the zip format has it:
+    /// each file's header and bytes, then the central directory, then its
+    /// end record. What [`unpacked_size`] reads of it is only sizes, so the
+    /// CRCs are left at nothing.
+    fn zip_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, bytes) in files {
+            let offset = out.len() as u32;
+            let len = bytes.len() as u32;
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(bytes);
+            central.extend_from_slice(b"PK\x01\x02");
+            central.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&[0; 12]);
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let at = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&at.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn how_much_a_tar_gz_unpacks_to_is_what_gzip_says_at_its_end() {
+        let files: &[(&str, &[u8])] = &[("idyll", &[7u8; 300_000]), ("requires", b"x")];
+        let (src, out, archive) = tar_gz("size", files);
+        // The same files tarred without gzip: what the `.tar.gz` holds, near
+        // enough, with no `gzip` needed to see it, which Windows has none of.
+        let tar = out.join("size.tar");
+        let made = Command::new("tar")
+            .arg("-cf")
+            .arg(&tar)
+            .arg("-C")
+            .arg(&*src)
+            .args(files.iter().map(|(f, _)| f))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let tarred = std::fs::metadata(&tar).unwrap().len();
+        // GNU tar pads both to the same length; bsdtar pads only what it
+        // writes uncompressed out to a whole record. Either way what the
+        // gzip holds is the tar's blocks, no more than that.
+        let said = unpacked_size(&archive).unwrap();
+        assert!(said > 300_001 && said <= tarred, "{said} of {tarred}");
+        assert_eq!(said % 512, 0, "{said}");
+    }
+
+    #[test]
+    fn how_much_a_zip_unpacks_to_is_the_sum_its_directory_gives() {
+        let dir = crate::scratch_dir("idyllup-zip-size").unwrap();
+        let archive = dir.join("idyll.zip");
+        std::fs::write(
+            &archive,
+            zip_bytes(&[
+                ("idyll.exe", &[1u8; 5000]),
+                ("requires", b"glade nightly\n"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(unpacked_size(&archive), Some(5014));
+        // Anything else says nothing.
+        std::fs::write(&archive, "not an archive").unwrap();
+        assert_eq!(unpacked_size(&archive), None);
+    }
+
+    #[test]
+    fn what_is_unpacked_is_counted_without_the_archive_beside_it() {
+        // A download is unpacked into the directory it was downloaded to.
+        let dir = crate::scratch_dir("idyllup-written").unwrap();
+        let archive = dir.join("idyll.tar.gz");
+        std::fs::write(&archive, [0u8; 1000]).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/idyll"), [0u8; 200]).unwrap();
+        std::fs::write(dir.join("requires"), [0u8; 5]).unwrap();
+        assert_eq!(written(&dir, &archive), 205);
+    }
+
+    #[test]
+    fn unpacking_says_how_far_it_has_got() {
+        let (_src, _out, archive) = tar_gz("told", &[("idyll", &[3u8; 200_000])]);
+        let into = crate::scratch_dir("idyllup-told-into").unwrap();
+        let mut told = Vec::new();
+        open_telling(&archive, &into, &mut |d| told.push(d)).unwrap();
+        assert_eq!(
+            told.first(),
+            Some(&Download::Unpacking(unpacked_size(&archive)))
+        );
+        assert_eq!(told.last(), Some(&Download::Opened));
+        assert_eq!(written(&into, &archive), 200_000);
+        // A failure takes the line away, for the error to be said.
+        let mut told = Vec::new();
+        std::fs::write(&archive, "not an archive").unwrap();
+        let again = crate::scratch_dir("idyllup-told-again").unwrap();
+        assert!(open_telling(&archive, &again, &mut |d| told.push(d)).is_err());
+        assert_eq!(told.last(), Some(&Download::Abandoned));
     }
 
     #[test]

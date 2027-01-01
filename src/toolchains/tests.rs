@@ -462,7 +462,7 @@ impl Home {
             .iter()
             .filter_map(|n| match n {
                 Note::Info(s) | Note::Warn(s) => Some(s.as_str()),
-                Note::Download(_) => None,
+                Note::Download(..) | Note::Installed { .. } => None,
             })
             .collect::<Vec<_>>()
             .join("\n")

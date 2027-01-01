@@ -36,7 +36,7 @@
 //! are kept.
 
 use idyllup::lang::{self, Kind, Lang};
-use idyllup::release::{Download, GitHub};
+use idyllup::release::GitHub;
 use idyllup::toolchains::{self, Build, Came, Manager, Note, Outcome, Request, Step, number};
 use idyllup::ui::{self, bold};
 use idyllup::vscode::{Failure, Stop};
@@ -356,30 +356,16 @@ fn parse(argv: &[String]) -> Result<(Command, Options), String> {
     Ok((cmd, opts))
 }
 
-/// What says notes as rustup would: on stderr, with a download drawn as a
-/// progress bar.
+/// What says notes as rustup would: on stderr, with each component
+/// downloaded a line of its own, drawn as a progress bar until it is
+/// installed (see [`ui::Board`]).
 fn sayer() -> impl FnMut(Note) {
-    let mut bar: Option<ui::Progress> = None;
+    let mut board = ui::board();
     move |note| match note {
-        Note::Info(s) => ui::info(s),
-        Note::Warn(s) => ui::warn(s),
-        Note::Download(Download::Started(total)) => bar = Some(ui::Progress::new(total)),
-        Note::Download(Download::Got(n)) => {
-            if let Some(b) = &mut bar {
-                b.update(n);
-            }
-        }
-        Note::Download(Download::Finished(n)) => {
-            if let Some(b) = bar.take() {
-                b.finish(n);
-            }
-        }
-        Note::Download(Download::Abandoned) => {
-            if let Some(b) = bar.take() {
-                b.abandon();
-            }
-        }
-        Note::Download(Download::Unchecked) => ui::warn(idyllup::release::UNCHECKED),
+        Note::Info(s) => board.say(&ui::info_line(s)),
+        Note::Warn(s) => board.say(&ui::warn_line(s)),
+        Note::Download(component, d) => board.download(&component, d),
+        Note::Installed { component, size } => board.installed(&component, size),
     }
 }
 
