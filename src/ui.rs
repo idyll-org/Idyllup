@@ -1,24 +1,28 @@
-//! What `idyllup` says while it works, in the manner of rustup:
+//! What `idyllup` says while it works, in the manner of rustup: each
+//! component it downloads has a line of its own, a progress bar while it is
+//! downloaded and unpacked, and `installed`, in green, once it is in place:
 //!
 //! ```text
-//! info: latest release is v0.2.0
-//! info: updating idyll 0.1.0 -> 0.2.0
-//! info: downloading toolchain for aarch64-apple-darwin
-//! [=========================>        ]   9.1 MiB /  12.4 MiB ( 73 %)   6.2 MiB/s  ETA  1s
-//! info: installing component 'idyll' (12.1 MiB)
-//! info: installing component 'idyllup' (0.4 MiB)
+//! info: installing idyll nightly 2027-01-01 101457e
+//! info: downloading idyll for aarch64-apple-darwin
+//!     idyll installed                       8.29 MiB
+//! info: downloading glade for aarch64-apple-darwin
+//!     glade unpacking   [#########      ]  29.87 MiB (25.32 MiB/s, ETA: 1s)
 //! ```
 //!
 //! Everything goes to stderr, as rustup's does, so that what a command
 //! *answers* -- `idyllup which` -- is all there is on stdout.
 //!
-//! The bar is drawn only on a terminal. Anywhere else -- a pipe, a CI log --
-//! it would be a screenful of carriage returns, so the finished line is written
-//! once instead. Colour is decided as `idyll` decides it: see
-//! [`crate::colour`], where `NO_COLOR` and a dumb terminal turn it off.
+//! The bar is drawn only on a terminal (see [`Board`]). Anywhere else -- a
+//! pipe, a CI log -- it would be a screenful of carriage returns, so each
+//! component's `installed` line is written once instead. Colour is decided
+//! as `idyll` decides it: see [`crate::colour`], where `NO_COLOR` and a dumb
+//! terminal turn it off.
 
 use std::io::{IsTerminal, Write};
 use std::time::{Duration, Instant};
+
+use crate::release::Download;
 
 /// Whether stderr is a terminal a person is watching.
 pub fn interactive() -> bool {
@@ -30,27 +34,35 @@ fn colour() -> bool {
     crate::colour::stderr()
 }
 
-fn label(word: &str, code: &str) -> String {
-    if colour() {
-        format!("\x1b[1;{code}m{word}\x1b[0m")
-    } else {
-        word.to_string()
-    }
+/// `msg` after `word`, which is in bold and the colour `code` where there
+/// is colour.
+fn labelled(word: &str, code: &str, msg: &str, colour: bool) -> String {
+    format!("{} {msg}", paint(word, &format!("1;{code}"), colour))
+}
+
+/// The line [`info`] writes.
+pub fn info_line(msg: impl AsRef<str>) -> String {
+    labelled("info:", "39", msg.as_ref(), colour())
+}
+
+/// The line [`warn`] writes.
+pub fn warn_line(msg: impl AsRef<str>) -> String {
+    labelled("warning:", "33", msg.as_ref(), colour())
 }
 
 /// `info: …`, bold as rustup's is.
 pub fn info(msg: impl AsRef<str>) {
-    eprintln!("{} {}", label("info:", "39"), msg.as_ref());
+    eprintln!("{}", info_line(msg));
 }
 
 /// `warning: …`, in bold yellow.
 pub fn warn(msg: impl AsRef<str>) {
-    eprintln!("{} {}", label("warning:", "33"), msg.as_ref());
+    eprintln!("{}", warn_line(msg));
 }
 
 /// `error: …`, in bold red.
 pub fn error(msg: impl AsRef<str>) {
-    eprintln!("{} {}", label("error:", "31"), msg.as_ref());
+    eprintln!("{}", labelled("error:", "31", msg.as_ref(), colour()));
 }
 
 /// `text` in bold, for the name of the thing a line is about.
@@ -77,6 +89,21 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// A size as rustup writes one beside a component: `512 B`, `5.88 MiB`.
+pub fn amount(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.2} {}", UNITS[unit])
+}
+
 /// A duration to the second: `4s`, `1m 05s`.
 fn seconds(d: Duration) -> String {
     let s = d.as_secs();
@@ -87,145 +114,368 @@ fn seconds(d: Duration) -> String {
     }
 }
 
-/// How wide the bar itself is, in characters.
-const BAR: usize = 30;
+/// How wide a component's bar is, inside its brackets, as rustup's is.
+const BAR: usize = 15;
 
-/// One line describing a download `done` bytes in, of `total` if that is
-/// known, `elapsed` since it started.
+/// How wide the column saying what a component is doing is: as wide as
+/// `downloading`, the longest thing it says.
+const WORD: usize = 11;
+
+/// What a component's line says it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Downloading,
+    Unpacking,
+}
+
+impl Stage {
+    fn word(self) -> &'static str {
+        match self {
+            Stage::Downloading => "downloading",
+            Stage::Unpacking => "unpacking",
+        }
+    }
+}
+
+/// `text` in the SGR `code`, where there is colour.
+fn paint(text: &str, code: &str, colour: bool) -> String {
+    if colour {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+/// `name` in bold, right-aligned in a column as wide as the longest name
+/// of a tool idyllup installs, so that the lines of a run line up as
+/// rustup's do.
+fn name_column(name: &str, colour: bool) -> String {
+    let width = crate::lang::Lang::all()
+        .map(|l| l.name().len())
+        .max()
+        .unwrap_or(0);
+    let pad = width.saturating_sub(name.chars().count());
+    format!("{}{}", " ".repeat(pad), paint(name, "1", colour))
+}
+
+/// `word` padded to the width of the word column, coloured as `code` says.
+fn word_column(word: &str, code: Option<&str>, colour: bool) -> String {
+    let pad = WORD.saturating_sub(word.len());
+    let word = match code {
+        Some(code) => paint(word, code, colour),
+        None => word.to_string(),
+    };
+    format!("{word}{}", " ".repeat(pad))
+}
+
+/// A component's line as it is downloaded or unpacked, as rustup draws it:
 ///
-/// Kept apart from the drawing so that it can be tested.
-pub fn render(
+/// ```text
+///     glade unpacking   [#########      ]  12.40 MiB (25.32 MiB/s, ETA: 1s)
+/// ```
+///
+/// `done` bytes of `total`, where that is known, `elapsed` since it began.
+/// Where the terminal is `width` columns wide, what does not fit is left
+/// off -- the rate first, then the bar -- for a line that wraps cannot be
+/// drawn over. Kept apart from the drawing so that it can be tested.
+pub fn working(
+    name: &str,
+    stage: Stage,
     done: u64,
     total: Option<u64>,
     elapsed: Duration,
-    finished: bool,
     colour: bool,
+    width: Option<usize>,
 ) -> String {
     let secs = elapsed.as_secs_f64();
     let rate = if secs > 0.05 { done as f64 / secs } else { 0.0 };
-    let speed = format!("{:>10}/s", size(rate as u64));
-
-    let Some(total) = total.filter(|&t| t > 0) else {
-        // No length to measure against: say how much, and how fast.
-        let tail = if finished {
-            format!("in {}", seconds(elapsed))
-        } else {
-            String::new()
-        };
-        return format!("{:>10}  {speed}  {tail}", size(done))
-            .trim_end()
-            .to_string();
+    let total = total.filter(|&t| t > 0);
+    let bar = match total {
+        Some(total) => {
+            let fraction = done.min(total) as f64 / total as f64;
+            let filled = ((fraction * BAR as f64).round() as usize).min(BAR);
+            format!("[{}{}]", "#".repeat(filled), " ".repeat(BAR - filled))
+        }
+        None => " ".repeat(BAR + 2),
     };
-
-    let done = done.min(total);
-    let fraction = done as f64 / total as f64;
-    let filled = (fraction * BAR as f64).round() as usize;
-    let (head, rest) = if filled >= BAR {
-        ("=".repeat(BAR), String::new())
-    } else {
-        // The `>` is the last filled cell, not one past it.
-        let filled = filled.max(1);
-        (
-            format!("{}>", "=".repeat(filled - 1)),
-            " ".repeat(BAR - filled),
-        )
+    let speed = match total {
+        _ if rate <= 0.0 => String::new(),
+        Some(total) => {
+            let left = total.saturating_sub(done) as f64 / rate;
+            format!(
+                "({}/s, ETA: {})",
+                amount(rate as u64),
+                seconds(Duration::from_secs_f64(left))
+            )
+        }
+        None => format!("({}/s)", amount(rate as u64)),
     };
-    // The filled part in bold green, as a finished step is in cargo's output;
-    // cyan while it is still moving.
-    let bar = if colour {
-        let code = if finished { "32" } else { "36" };
-        format!("\x1b[1;{code}m{head}\x1b[0m{rest}")
-    } else {
-        format!("{head}{rest}")
+    let head = format!(
+        "{} {}",
+        name_column(name, colour),
+        word_column(stage.word(), None, colour)
+    );
+    let amount = amount(done);
+    let lines = [
+        format!("{head} {bar} {amount:>10} {speed}"),
+        format!("{head} {bar} {amount:>10}"),
+        format!("{head} {amount:>10}"),
+    ];
+    let Some(width) = width else {
+        return lines[0].trim_end().to_string();
     };
-    let tail = if finished {
-        format!("in {}", seconds(elapsed))
-    } else if rate > 0.0 {
-        let left = (total - done) as f64 / rate;
-        format!("ETA {:>3}", seconds(Duration::from_secs_f64(left)))
-    } else {
-        String::new()
-    };
-    format!(
-        "[{bar}] {:>10} / {:>10} ({:>3} %) {speed}  {tail}",
-        size(done),
-        size(total),
-        (fraction * 100.0).floor() as u64,
-    )
-    .trim_end()
-    .to_string()
+    // Narrower than the terminal, not as wide: a line that reaches the last
+    // column leaves some terminals on the next.
+    match lines.iter().find(|l| visible(l.trim_end()) < width) {
+        Some(line) => line.trim_end().to_string(),
+        None => {
+            let plain = format!("{name} {}", stage.word());
+            plain.chars().take(width.saturating_sub(1)).collect()
+        }
+    }
 }
 
-/// A progress bar on stderr, redrawn in place.
-pub struct Progress {
+/// A component's line once it is done with, `word` saying how -- in green,
+/// as rustup says `installed` -- with its `size` under where the amount
+/// was:
+///
+/// ```text
+///     glade installed                      15.90 MiB
+/// ```
+pub fn settled(name: &str, word: &str, size: u64, colour: bool) -> String {
+    format!(
+        "{} {} {} {:>10}",
+        name_column(name, colour),
+        word_column(word, Some("1;32"), colour),
+        " ".repeat(BAR + 2),
+        amount(size)
+    )
+}
+
+/// The component a [`Board`] is drawing.
+struct Line {
+    name: String,
+    stage: Stage,
+    done: u64,
     total: Option<u64>,
     started: Instant,
-    drawn: Option<Instant>,
-    /// How long the last line drawn was, so the next can cover it.
-    width: usize,
-    live: bool,
+    /// Whether it is still downloading or unpacking, rather than waiting to
+    /// be put in place.
+    busy: bool,
+    /// How much was downloaded: the size it is said with when it is done.
+    fetched: u64,
 }
 
-impl Progress {
-    pub fn new(total: Option<u64>) -> Progress {
-        Progress {
-            total,
-            started: Instant::now(),
-            drawn: None,
-            width: 0,
-            live: interactive(),
+/// Where idyllup says what it is doing while it installs: lines of text,
+/// and for each component it downloads a line of its own, as rustup has,
+/// redrawn in place on a terminal until it is installed:
+///
+/// ```text
+/// info: downloading idyll for aarch64-apple-darwin
+///     idyll installed                       8.31 MiB
+/// info: downloading glade for aarch64-apple-darwin
+///     glade downloading [#######        ]   7.42 MiB (12.10 MiB/s, ETA: 1s)
+/// ```
+///
+/// Anywhere but a terminal -- a pipe, a CI log -- nothing is redrawn: each
+/// component is one line, written once it is done with. A line said while
+/// a component is being downloaded goes above it, and the component is
+/// drawn again beneath. Redrawing is a carriage return and spaces, never an
+/// erase escape, which an old Windows console would print as text.
+pub struct Board<W: Write> {
+    out: W,
+    live: bool,
+    colour: bool,
+    /// How wide the terminal is, where that is known.
+    width: Option<usize>,
+    line: Option<Line>,
+    /// How many columns the line drawn last takes, so the next can cover it.
+    drawn: usize,
+    /// When the component's line was last drawn.
+    at: Option<Instant>,
+}
+
+/// A [`Board`] on stderr, live where stderr is a terminal.
+pub fn board() -> Board<std::io::Stderr> {
+    let width = ratatui::crossterm::terminal::size()
+        .ok()
+        .map(|(w, _)| usize::from(w))
+        .filter(|&w| w > 0);
+    Board::new(std::io::stderr(), interactive(), colour(), width)
+}
+
+impl<W: Write> Board<W> {
+    /// A board writing to `out`, redrawing in place where it is `live`.
+    pub fn new(out: W, live: bool, colour: bool, width: Option<usize>) -> Board<W> {
+        Board {
+            out,
+            live,
+            colour,
+            width,
+            line: None,
+            drawn: 0,
+            at: None,
         }
     }
 
-    /// Show that `done` bytes have arrived. Redrawn at most ten times a second:
-    /// more is flicker, not information.
-    pub fn update(&mut self, done: u64) {
+    /// Write `text` as a line of its own.
+    pub fn say(&mut self, text: &str) {
+        let busy = self.line.as_ref().map(|l| l.busy);
+        match busy {
+            Some(true) => self.clear(),
+            Some(false) => self.settle("downloaded", None),
+            None => {}
+        }
+        let _ = writeln!(self.out, "{text}");
+        if busy == Some(true) {
+            self.draw(true);
+        }
+        let _ = self.out.flush();
+    }
+
+    /// How the download of the component `name` is going.
+    pub fn download(&mut self, name: &str, event: Download) {
+        match event {
+            Download::Started(total) => {
+                match self.line.as_ref().map(|l| l.busy) {
+                    Some(true) => self.clear(),
+                    Some(false) => self.settle("downloaded", None),
+                    None => {}
+                }
+                self.line = Some(Line {
+                    name: name.to_string(),
+                    stage: Stage::Downloading,
+                    done: 0,
+                    total,
+                    started: Instant::now(),
+                    busy: true,
+                    fetched: 0,
+                });
+                self.draw(true);
+            }
+            Download::Got(n) | Download::Unpacked(n) => {
+                if let Some(line) = &mut self.line {
+                    line.done = n;
+                    self.draw(false);
+                }
+            }
+            Download::Finished(n) => {
+                if let Some(line) = &mut self.line {
+                    line.done = n;
+                    line.fetched = n;
+                    line.total = line.total.or(Some(n));
+                    line.busy = false;
+                    self.draw(true);
+                }
+            }
+            Download::Unpacking(total) => {
+                if let Some(line) = &mut self.line {
+                    line.stage = Stage::Unpacking;
+                    line.done = 0;
+                    line.total = total;
+                    line.started = Instant::now();
+                    line.busy = true;
+                    self.draw(true);
+                }
+            }
+            Download::Opened => {
+                if let Some(line) = &mut self.line {
+                    line.done = line.total.unwrap_or(line.done);
+                    line.busy = false;
+                    self.draw(true);
+                }
+            }
+            Download::Abandoned => {
+                self.clear();
+                self.line = None;
+            }
+            Download::Unchecked => {
+                let warning = labelled("warning:", "33", crate::release::UNCHECKED, self.colour);
+                self.say(&warning);
+            }
+        }
+    }
+
+    /// The component `name` is installed, `size` bytes of it: said in
+    /// place of its line, with what was downloaded of it, as rustup says
+    /// it; or where nothing was, as a line of its own.
+    pub fn installed(&mut self, name: &str, size: u64) {
+        match &self.line {
+            Some(line) if line.name == name => {
+                let fetched = Some(line.fetched).filter(|&n| n > 0);
+                self.settle("installed", Some(fetched.unwrap_or(size)));
+            }
+            _ => {
+                self.say(&settled(name, "installed", size, self.colour));
+            }
+        }
+    }
+
+    /// Put the component's line down for good, saying `word`, with `size`
+    /// or what was downloaded of it.
+    fn settle(&mut self, word: &str, size: Option<u64>) {
+        let Some(line) = self.line.take() else {
+            return;
+        };
+        let size = size.unwrap_or(line.fetched);
+        self.clear();
+        let _ = writeln!(self.out, "{}", settled(&line.name, word, size, self.colour));
+        let _ = self.out.flush();
+    }
+
+    /// Draw the component's line over the last one drawn: at most ten times
+    /// a second unless `now`, for more is flicker, not information.
+    fn draw(&mut self, now: bool) {
         if !self.live {
             return;
         }
-        if self
-            .drawn
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
+        let Some(line) = &self.line else {
+            return;
+        };
+        if !now
+            && self
+                .at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(100))
         {
             return;
         }
-        self.drawn = Some(Instant::now());
-        let line = render(done, self.total, self.started.elapsed(), false, colour());
-        self.draw(&line);
+        self.at = Some(Instant::now());
+        let text = working(
+            &line.name,
+            line.stage,
+            line.done,
+            line.total,
+            line.started.elapsed(),
+            self.colour,
+            self.width,
+        );
+        let shown = visible(&text);
+        let pad = self.drawn.saturating_sub(shown);
+        let _ = write!(self.out, "\r{text}{}", " ".repeat(pad));
+        let _ = self.out.flush();
+        self.drawn = shown;
     }
 
-    /// The finished line, which stays on screen.
-    pub fn finish(mut self, done: u64) {
-        let total = self.total.or(Some(done));
-        let line = render(done, total, self.started.elapsed(), true, colour());
-        if self.live {
-            self.draw(&line);
-            eprintln!();
-        } else {
-            eprintln!("{line}");
+    /// Take the component's line off the screen.
+    fn clear(&mut self) {
+        if self.live && self.drawn > 0 {
+            let _ = write!(self.out, "\r{}\r", " ".repeat(self.drawn));
+            let _ = self.out.flush();
         }
+        self.drawn = 0;
     }
+}
 
-    /// Take the bar off the screen, for when the download failed and an error
-    /// is about to be written where it was.
-    pub fn abandon(mut self) {
-        if self.live && self.width > 0 {
-            self.draw("");
+impl<W: Write> Drop for Board<W> {
+    /// A component downloaded and never installed -- a VS Code extension,
+    /// handed to the editor -- is said as downloaded. One cut short by an
+    /// error is taken off the screen, for the error to be written there.
+    fn drop(&mut self) {
+        match self.line.as_ref().map(|l| l.busy) {
+            Some(true) => self.clear(),
+            Some(false) => self.settle("downloaded", None),
+            None => {}
         }
-    }
-
-    /// Overwrite the current line with `line`. Padding with spaces rather than
-    /// an erase escape, which an old Windows console would print as text.
-    fn draw(&mut self, line: &str) {
-        let shown = visible(line);
-        let pad = self.width.saturating_sub(shown);
-        let mut err = std::io::stderr().lock();
-        let _ = write!(err, "\r{line}{}", " ".repeat(pad));
-        if line.is_empty() {
-            let _ = write!(err, "\r");
-        }
-        let _ = err.flush();
-        self.width = shown;
     }
 }
 
@@ -343,70 +593,238 @@ mod tests {
     }
 
     #[test]
-    fn a_bar_half_way_is_half_full_and_says_how_long_is_left() {
-        let line = render(50, Some(100), Duration::from_secs(5), false, false);
-        assert!(
-            line.starts_with("[==============>               ]"),
-            "{line}"
-        );
-        assert!(line.contains("( 50 %)"), "{line}");
-        // 50 bytes in 5 seconds leaves 50 bytes, 5 more seconds.
-        assert!(line.ends_with("ETA  5s"), "{line}");
+    fn amounts_read_as_rustup_writes_them() {
+        assert_eq!(amount(512), "512 B");
+        assert_eq!(amount(6_165_626), "5.88 MiB");
+        assert_eq!(amount(25_952_256), "24.75 MiB");
+        assert_eq!(amount(3 * 1024 * 1024 * 1024), "3.00 GiB");
     }
 
     #[test]
-    fn a_finished_bar_is_full_and_says_how_long_it_took() {
-        let line = render(100, Some(100), Duration::from_secs(3), true, false);
-        assert!(
-            line.starts_with(&format!("[{}]", "=".repeat(BAR))),
-            "{line}"
+    fn a_line_at_work_is_rustups_name_word_bar_amount_and_rate() {
+        let line = working(
+            "silo",
+            Stage::Unpacking,
+            5 * MIB,
+            Some(10 * MIB),
+            Duration::from_secs(1),
+            false,
+            None,
         );
-        assert!(line.contains("(100 %)"), "{line}");
-        assert!(line.ends_with("in 3s"), "{line}");
+        assert_eq!(
+            line,
+            "     silo unpacking   [########       ]   5.00 MiB (5.00 MiB/s, ETA: 1s)"
+        );
+    }
+
+    #[test]
+    fn a_download_of_unknown_length_has_no_bar_and_no_eta() {
+        let line = working(
+            "idyll",
+            Stage::Downloading,
+            2 * MIB,
+            None,
+            Duration::from_secs(2),
+            false,
+            None,
+        );
+        assert_eq!(
+            line,
+            "    idyll downloading                     2.00 MiB (1.00 MiB/s)"
+        );
+    }
+
+    #[test]
+    fn nothing_yet_is_not_a_division_by_zero() {
+        let line = working(
+            "idyll",
+            Stage::Downloading,
+            0,
+            Some(100),
+            Duration::ZERO,
+            false,
+            None,
+        );
+        assert!(line.contains("[               ]"), "{line}");
+        assert!(!line.contains("ETA"), "{line}");
     }
 
     #[test]
     fn a_bar_never_runs_past_its_end() {
         // A server that sends more than it said it would must not break the
         // drawing.
-        let line = render(150, Some(100), Duration::from_secs(1), false, false);
-        assert!(line.contains("(100 %)"), "{line}");
+        let line = working(
+            "idyll",
+            Stage::Downloading,
+            150,
+            Some(100),
+            Duration::from_secs(1),
+            false,
+            None,
+        );
+        assert!(line.contains(&format!("[{}]", "#".repeat(BAR))), "{line}");
+    }
+
+    #[test]
+    fn a_narrow_terminal_loses_the_rate_then_the_bar_never_wraps() {
+        let at = |width| {
+            working(
+                "idyll-fmt",
+                Stage::Downloading,
+                MIB,
+                Some(4 * MIB),
+                Duration::from_secs(1),
+                false,
+                Some(width),
+            )
+        };
+        assert!(at(120).contains("ETA"));
+        let mid = at(60);
+        assert!(!mid.contains("ETA") && mid.contains('['), "{mid}");
+        assert!(visible(&mid) < 60, "{mid}");
+        let narrow = at(36);
+        assert!(!narrow.contains('['), "{narrow}");
+        assert!(visible(&narrow) < 36, "{narrow}");
+        assert!(visible(&at(8)) < 8);
+    }
+
+    #[test]
+    fn a_settled_line_says_installed_in_green_beneath_the_amount() {
+        let plain = settled("idyll", "installed", 8_714_240, false);
+        assert_eq!(plain, "    idyll installed                       8.31 MiB");
+        let coloured = settled("idyll", "installed", 8_714_240, true);
         assert!(
-            line.starts_with(&format!("[{}]", "=".repeat(BAR))),
-            "{line}"
+            coloured.contains("\x1b[1;32minstalled\x1b[0m"),
+            "{coloured:?}"
+        );
+        assert!(coloured.contains("\x1b[1midyll\x1b[0m"), "{coloured:?}");
+        assert_eq!(visible(&coloured), plain.chars().count());
+        // The amount sits where the one at work did.
+        let work = working(
+            "idyll",
+            Stage::Downloading,
+            8_714_240,
+            Some(8_714_240),
+            Duration::from_secs(1),
+            false,
+            None,
+        );
+        assert_eq!(work.find("8.31 MiB"), plain.find("8.31 MiB"));
+    }
+
+    /// What a board wrote, once it is gone.
+    fn board_said(live: bool, run: impl FnOnce(&mut Board<&mut Vec<u8>>)) -> String {
+        let mut out = Vec::new();
+        {
+            let mut board = Board::new(&mut out, live, false, None);
+            run(&mut board);
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    fn fetched(b: &mut Board<&mut Vec<u8>>, name: &str, len: u64) {
+        b.download(name, Download::Started(Some(len)));
+        b.download(name, Download::Got(len / 2));
+        b.download(name, Download::Finished(len));
+        b.download(name, Download::Unpacking(Some(len * 3)));
+        b.download(name, Download::Unpacked(len));
+        b.download(name, Download::Opened);
+    }
+
+    #[test]
+    fn off_a_terminal_each_component_is_one_installed_line() {
+        let said = board_said(false, |b| {
+            b.say("info: downloading idyll");
+            fetched(b, "idyll", 8_714_240);
+            b.installed("idyll", 25_000_000);
+            fetched(b, "glade", MIB);
+            b.installed("glade", 3 * MIB);
+        });
+        assert_eq!(
+            said,
+            "info: downloading idyll\n\
+             \x20   idyll installed                       8.31 MiB\n\
+             \x20   glade installed                       1.00 MiB\n"
         );
     }
 
     #[test]
-    fn with_no_length_the_amount_and_speed_are_still_shown() {
-        let line = render(2048, None, Duration::from_secs(2), false, false);
-        assert!(!line.contains('['), "{line}");
-        assert!(line.contains("2.0 KiB"), "{line}");
-        assert!(line.contains("1.0 KiB/s"), "{line}");
+    fn on_a_terminal_the_line_is_redrawn_in_place_until_it_is_installed() {
+        let said = board_said(true, |b| {
+            fetched(b, "idyll", 8_714_240);
+            b.installed("idyll", 25_000_000);
+        });
+        assert!(said.contains("\r    idyll downloading ["), "{said:?}");
+        assert!(said.contains("\r    idyll unpacking   ["), "{said:?}");
+        let last = said.rsplit('\r').next().unwrap();
+        assert_eq!(last, "    idyll installed                       8.31 MiB\n");
+        // Only carriage returns and spaces redraw it: an old Windows console
+        // prints an erase escape as text.
+        assert!(!said.contains('\x1b'), "{said:?}");
     }
 
     #[test]
-    fn nothing_yet_is_not_a_division_by_zero() {
-        let line = render(0, Some(100), Duration::ZERO, false, false);
-        assert!(line.contains("(  0 %)"), "{line}");
-        assert!(!line.contains("ETA"), "{line}");
+    fn a_line_said_mid_download_goes_above_the_bar() {
+        let said = board_said(true, |b| {
+            b.download("idyll", Download::Started(Some(100)));
+            b.say("warning: something");
+            b.download("idyll", Download::Finished(100));
+            b.installed("idyll", 100);
+        });
+        let warned = said.find("warning: something\n").expect(&said);
+        let redrawn = said[warned..].find("idyll downloading").expect(&said);
+        assert!(redrawn > 0);
+        assert!(
+            said.ends_with("idyll installed                          100 B\n"),
+            "{said:?}"
+        );
     }
 
     #[test]
-    fn a_coloured_bar_takes_the_same_columns_as_a_plain_one() {
-        // The escapes must not count, or redrawing would leave debris behind.
-        let plain = render(40, Some(100), Duration::from_secs(2), false, false);
-        let coloured = render(40, Some(100), Duration::from_secs(2), false, true);
-        assert_ne!(plain, coloured);
-        assert!(coloured.contains("\x1b[1;36m"), "{coloured:?}");
-        assert_eq!(visible(&coloured), plain.chars().count());
+    fn a_download_that_is_never_installed_is_said_as_downloaded() {
+        // A VS Code extension is downloaded, then handed to the editor.
+        let said = board_said(false, |b| {
+            b.download("extension", Download::Started(Some(MIB)));
+            b.download("extension", Download::Finished(MIB));
+            b.say("info: installing it");
+        });
+        assert_eq!(
+            said,
+            "extension downloaded                      1.00 MiB\ninfo: installing it\n"
+        );
     }
 
     #[test]
-    fn a_finished_bar_turns_green() {
-        let line = render(100, Some(100), Duration::from_secs(1), true, true);
-        assert!(line.contains("\x1b[1;32m"), "{line:?}");
+    fn a_failed_download_leaves_nothing_behind() {
+        let abandoned = board_said(true, |b| {
+            b.download("idyll", Download::Started(Some(100)));
+            b.download("idyll", Download::Got(50));
+            b.download("idyll", Download::Abandoned);
+        });
+        assert!(abandoned.ends_with('\r'), "{abandoned:?}");
+        assert!(!abandoned.contains("downloaded"), "{abandoned:?}");
+        // Nor one cut short by an error returned past it.
+        let dropped = board_said(true, |b| {
+            b.download("idyll", Download::Started(Some(100)));
+            b.download("idyll", Download::Got(50));
+        });
+        assert!(dropped.ends_with('\r'), "{dropped:?}");
+        assert!(
+            board_said(false, |b| {
+                b.download("idyll", Download::Started(Some(100)));
+            })
+            .is_empty()
+        );
     }
+
+    #[test]
+    fn what_was_installed_without_a_download_is_still_said() {
+        // `--from` a directory of builds.
+        let said = board_said(false, |b| b.installed("idyll-fmt", 2 * MIB));
+        assert_eq!(said, "idyll-fmt installed                       2.00 MiB\n");
+    }
+
+    const MIB: u64 = 1024 * 1024;
 
     #[test]
     fn what_came_from_elsewhere_is_written_without_escapes() {

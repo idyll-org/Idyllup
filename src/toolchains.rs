@@ -225,8 +225,13 @@ fn fixed_version(tag: &str) -> Option<&str> {
 pub enum Note {
     Info(String),
     Warn(String),
-    /// How a download is going.
-    Download(Download),
+    /// How the download of a component, named first, is going.
+    Download(String, Download),
+    /// A component is installed: this many bytes of it.
+    Installed {
+        component: String,
+        size: u64,
+    },
 }
 
 /// One installed toolchain.
@@ -1143,7 +1148,7 @@ impl<'a> Manager<'a> {
         let (_scratch, file) =
             self.releases
                 .download(me.repo(), &release.tag, &asset, &mut |d| {
-                    say(Note::Download(d))
+                    say(Note::Download(me.name().to_string(), d))
                 })?;
         let said = idyllup_said(&self.home, &file).map_err(|why| {
             format!(
@@ -1194,11 +1199,10 @@ impl<'a> Manager<'a> {
         std::fs::create_dir_all(&bin)
             .map_err(|e| format!("could not make {}: {e}", bin.display()))?;
         let len = toolchain::place(&file, &dest)?;
-        self.info(format!(
-            "installed component '{}' ({})",
-            crate::ui::bold("idyllup"),
-            crate::ui::size(len)
-        ));
+        (self.say)(Note::Installed {
+            component: me.name().to_string(),
+            size: len,
+        });
         if let Err(e) = crate::uninstall::mark(&self.home) {
             self.warn(format!(
                 "could not mark {} as idyllup's ({e}): `idyllup uninstall` may not take it away",
@@ -1562,7 +1566,7 @@ impl<'a> Manager<'a> {
                 lang.repo(),
                 resolved.from.as_deref().unwrap_or(&release.tag),
                 &asset,
-                &mut |d| say(Note::Download(d)),
+                &mut |d| say(Note::Download(lang.name().to_string(), d)),
             )
             .map_err(|e| match &resolved.doubt {
                 Some(doubt) => format!(
@@ -1776,12 +1780,8 @@ impl<'a> Manager<'a> {
         record: &Record,
     ) -> Result<Requires, String> {
         let placed = lay_out(lang, unpacked, staging)?;
-        for (component, len) in placed {
-            self.info(format!(
-                "installed component '{}' ({})",
-                crate::ui::bold(component),
-                crate::ui::size(len)
-            ));
+        for (component, size) in placed {
+            (self.say)(Note::Installed { component, size });
         }
         write_record(&staging.join(crate::RECORD), record)
             .map_err(|e| format!("could not record what was installed: {e}"))?;
