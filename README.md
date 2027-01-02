@@ -76,6 +76,9 @@ Toolchains are kept side by side: `install` keeps the default it replaces
 beside the new one, `update` replaces it, and `default` picks which one is
 on the `PATH`. Channels are `stable` (the newest release with a version),
 `nightly` (master, each night) and `edge` (master, each time it moves).
+Every tool is published on all three, idyllup too: `update` brings the
+idyllup of the channel Idyll follows, or its newest stable release where that
+channel has no idyllup for your machine yet.
 Where a channel's newest release has no build for your machine yet (an
 Apple-silicon build may come a little after the rest), the newest build of the
 channel that there is for it, kept under the tag `<channel>-<target>`, is

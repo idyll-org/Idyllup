@@ -1382,7 +1382,7 @@ impl App {
     /// The bar across the top: idyllup and its version, the home, and the
     /// machine, `width` wide.
     fn bar(&self, width: u16) -> Paragraph<'static> {
-        let name = format!(" idyllup {} ", env!("CARGO_PKG_VERSION"));
+        let name = format!(" {} ", crate::version());
         let target = format!("{} ", self.target.unwrap_or("unknown machine"));
         // The home as a person would write it, and where it does not fit,
         // its end: which home it is.
