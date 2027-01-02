@@ -430,6 +430,8 @@ fn default(lang: Lang, which: Option<String>, opts: &Options) -> Result<(), Stri
     let mut m = Manager::new(opts.home.clone(), target, &github, &mut note);
     m.set_default(lang, &which)?;
     drop(m);
+    // A download's line is settled before anything else is said.
+    drop(note);
     warn_if_hidden(lang, &opts.home);
     Ok(())
 }
@@ -474,6 +476,8 @@ fn install(
     let mut m = Manager::new(opts.home.clone(), target, &github, &mut note);
     let out = m.install(&req)?;
     drop(m);
+    // A download's line is settled before anything else is said.
+    drop(note);
 
     let was = Before {
         version: before,
@@ -675,6 +679,8 @@ fn install_idyllup(wanted: Option<String>, opts: &Options) -> Result<(), String>
     let mut m = Manager::new(opts.home.clone(), target, &github, &mut note);
     let out = m.install_idyllup(wanted.as_deref(), opts.force)?;
     drop(m);
+    // A download's line is settled before anything else is said.
+    drop(note);
     println!();
     println!("  {}", out.said().replacen("idyllup", &bold("idyllup"), 1));
     println!();
@@ -705,6 +711,8 @@ fn bundle(wanted: Option<String>, opts: &Options) -> Result<(), String> {
     let mut m = Manager::new(opts.home.clone(), target, &github, &mut note);
     let done = m.install_bundle(wanted.as_deref(), opts.force)?;
     drop(m);
+    // A download's line is settled before anything else is said.
+    drop(note);
 
     // idyllup goes in `bin` once: the release's, where it brought one, and
     // this program where none did.
