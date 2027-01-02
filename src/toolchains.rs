@@ -1104,8 +1104,35 @@ impl<'a> Manager<'a> {
         Ok(Bundled { steps })
     }
 
+    /// The idyllup `idyllup update` brings: the newest build of the channel
+    /// Idyll follows, so that a machine on edge has an edge idyllup as it
+    /// has an edge Idyll. Where idyllup's own releases have no build of that
+    /// channel for this machine, its newest stable release, as before there
+    /// were any.
+    fn followed_idyllup(&mut self) -> Result<Resolved, String> {
+        let me = Lang::Idyllup;
+        let followed = channel(&self.home, Lang::Idyll);
+        if followed == Channel::Stable {
+            return self.resolve(me, None, Channel::Stable);
+        }
+        let asset = me.asset(&self.target);
+        match self.resolve(me, None, followed) {
+            Ok(r) if r.release.may_have(&asset) => Ok(r),
+            _ => {
+                self.info(format!(
+                    "idyllup has no {} build for {} yet, so its newest stable release \
+                     is used",
+                    followed.name(),
+                    self.target
+                ));
+                self.resolve(me, None, Channel::Stable)
+            }
+        }
+    }
+
     /// Put the idyllup of the release `wanted` -- a channel, a version or a
-    /// tag; with nothing, the newest stable release of its own -- in
+    /// tag; with nothing, the newest build of the channel Idyll follows,
+    /// from idyllup's own releases ([`Manager::followed_idyllup`]) -- in
     /// `bin`, in place of the one there.
     ///
     /// What is downloaded is put in place only if it runs and says it is a
@@ -1131,8 +1158,10 @@ impl<'a> Manager<'a> {
         }
         crate::sweep_scratch(&self.home);
         let asked_channel = wanted.and_then(Channel::named);
-        let ch = asked_channel.unwrap_or(Channel::Stable);
-        let resolved = self.resolve(me, wanted, ch)?;
+        let resolved = match wanted {
+            None => self.followed_idyllup()?,
+            Some(_) => self.resolve(me, wanted, asked_channel.unwrap_or(Channel::Stable))?,
+        };
         let release = &resolved.release;
         let asset = me.asset(&self.target);
         if !release.may_have(&asset) {

@@ -1,4 +1,5 @@
-# Build `idyllup` for every target and publish it, on a tag `v*`:
+# Build `idyllup` for every target and publish it, on a tag `v*`, and on
+# the channels Idyll's other tools have:
 #
 #   idyllup-<target>        the program on its own, for macOS, Linux and
 #                           Android (Termux): what `idyllup-init.sh` downloads
@@ -15,9 +16,20 @@
 #
 # Asset names carry no version, so the init script and idyllup itself find
 # them by the release's tag alone, and the newest by `/releases/latest`.
-# A manual run builds every target and publishes nothing: the binaries are
-# left as workflow artifacts. The exception is a run on a version's tag with
-# `channel: stable`, which publishes it as a push of the tag does: what
+#
+# **edge** is `main` each time it moves, published under the tag `edge`;
+# **nightly** is `main` once a day, under the tag `nightly`. Both tags move,
+# both releases are pre-releases (so `/releases/latest` never names one),
+# and each is named `nightly <day> <commit>`, as idyllup tells one build of
+# a moving tag from the next -- as Glade's and Silo's are. Their idyllup says
+# which it is: `idyllup 0.1.4 (edge 2027-01-02 abc1234)`. `idyllup update`
+# brings the build of the channel Idyll follows. **Stable** is a version's
+# tag, `v0.1.4`, pushed once.
+#
+# A manual run publishes under the channel it is given (`edge` or
+# `nightly`), or builds every target and publishes nothing: the binaries are
+# left as workflow artifacts. On a version's tag the channel is `stable`,
+# which publishes it as a push of the tag does: what
 # `cut-release.yml` starts, for anyone who cannot push a tag but can start a
 # workflow (`gh workflow run cut-release.yml -f version=0.1.2`), since a tag
 # a workflow's token makes starts no workflow by itself.
@@ -26,19 +38,32 @@ name: release
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  schedule:
+    # After Glade's and Silo's (04:30), before Idyll's (08:00).
+    - cron: "45 4 * * *"
   workflow_dispatch:
     inputs:
       channel:
-        description: "`stable`, on a version's tag, publishes it; anything else publishes nothing"
+        description: "`edge`, `nightly`, `stable` (on a version's tag only), or `none` to publish nothing"
         type: string
         default: none
+
+# Only the newest push to `main` is worth building.
+concurrency:
+  group: release-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type != 'tag' }}
 
 # Every job reads the repository and no more, but `release`, which says what
 # it may do besides: nothing that builds, and so runs crates' build scripts,
 # holds a token that can write.
 permissions:
   contents: read
+
+env:
+  # What the build says it is, and where it is published.
+  IDYLLUP_CHANNEL: ${{ (github.ref_type == 'tag' && 'stable') || (github.event_name == 'push' && 'edge') || (github.event_name == 'schedule' && 'nightly') || (inputs.channel != 'none' && inputs.channel) || 'dev' }}
 
 jobs:
   # Nothing is built until `ci` has passed on this very commit: `ci` runs on
@@ -55,7 +80,7 @@ jobs:
       actions: read
     steps:
       - name: ci passed on this commit
-        if: github.ref_type == 'tag'
+        if: env.IDYLLUP_CHANNEL != 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -123,11 +148,51 @@ jobs:
             exit 1
           }
 
+  which:
+    name: which build it is
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      date: ${{ steps.look.outputs.date }}
+      commit: ${{ steps.look.outputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # `stable` is a version's tag, and a version's tag is published as
+      # `stable` or not at all.
+      - name: The channel fits the ref
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$CHANNEL" in
+              stable | none) ;;
+              *) echo "a version's tag is published as stable, or with none not at all, never as $CHANNEL" >&2; exit 1 ;;
+            esac
+          else
+            case "$CHANNEL" in
+              edge | nightly | none) ;;
+              stable) echo "stable publishes a version's tag: run this on the tag (cut-release.yml makes one)" >&2; exit 1 ;;
+              *) echo "$CHANNEL is no channel: edge, nightly, or none" >&2; exit 1 ;;
+            esac
+          fi
+      - id: look
+        run: |
+          echo "date=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.target }}
-    needs: checks
+    needs: [checks, which]
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ matrix.experimental == true }}
+    env:
+      # Stamped in, with IDYLLUP_CHANNEL, for `idyllup --version` to say
+      # which build of a channel it is (src/lib.rs, `version`).
+      IDYLLUP_BUILD_DATE: ${{ needs.which.outputs.date }}
+      IDYLLUP_COMMIT: ${{ needs.which.outputs.commit }}
     strategy:
       fail-fast: false
       matrix:
@@ -206,9 +271,12 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build]
+    needs: [which, build]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.channel == 'stable')
+    if: >-
+      (startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.channel == 'stable'))
+      || (github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'schedule'
+      || inputs.channel == 'edge' || inputs.channel == 'nightly'))
     # The one job that writes: the release, and the attestation of what it
     # holds.
     permissions:
@@ -230,6 +298,7 @@ jobs:
       # moved, and what people installed under that number would no longer
       # be what the number means.
       - name: Refuse to republish a version
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -257,7 +326,29 @@ jobs:
         with:
           subject-path: artifacts/idyllup-*
 
+      # The tag has the channel's name, and moves to this commit.
+      - name: Publish ${{ env.IDYLLUP_CHANNEL }}
+        if: env.IDYLLUP_CHANNEL == 'edge' || env.IDYLLUP_CHANNEL == 'nightly'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ env.IDYLLUP_CHANNEL }}
+          NAME: nightly ${{ needs.which.outputs.date }} ${{ needs.which.outputs.commit }}
+          COMMIT: ${{ needs.which.outputs.commit }}
+        # The release makes the tag: a git push of a tag to a commit whose
+        # workflows changed is refused a workflow's token.
+        run: |
+          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes || true
+          gh release create "$TAG" artifacts/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "$NAME" \
+            --notes "\`main\` as of $COMMIT, the $TAG build of idyllup: \`idyllup update\` brings it where Idyll follows $TAG.
+
+          \`SHA256SUMS\` lists the SHA-256 of every binary here, and \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\` checks that one was built by this repository's release workflow."
+
       - name: Publish release
+        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           generate_release_notes: true

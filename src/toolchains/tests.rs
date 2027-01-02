@@ -2524,6 +2524,66 @@ fn idyllup_is_put_in_bin_from_a_release_of_its_own() {
 }
 
 #[test]
+fn idyllup_follows_the_channel_idyll_follows() {
+    // On edge, `idyllup update` brings idyllup's own edge build, as it
+    // brings Idyll's.
+    let fake = every_tool();
+    fake.publish(Lang::Idyllup, crate::EDGE_TAG, Some(EDGE_A), false, |_| {});
+    fake.idyllup_saying(
+        crate::EDGE_TAG,
+        "idyllup 0.5.0 (edge 2026-12-12 8e4f814)",
+        "edge",
+    );
+    let mut h = Home::new("idyllup-edge");
+    set_channel(&h.home, Lang::Idyll, Channel::Edge).unwrap();
+    let out = h.run(&fake, |m| m.install_idyllup(None, false)).unwrap();
+    assert!(out.changed);
+    assert_eq!(out.tag, crate::EDGE_TAG);
+    assert_eq!(fake.fetched(), ["idyll-org/Idyllup edge"]);
+    assert_eq!(
+        bin_idyllup(&h).as_deref(),
+        Some("idyllup 0.5.0 (edge 2026-12-12 8e4f814)")
+    );
+    // And on nightly, the nightly.
+    set_channel(&h.home, Lang::Idyll, Channel::Nightly).unwrap();
+    let out = h.run(&fake, |m| m.install_idyllup(None, false)).unwrap();
+    assert_eq!(out.tag, NIGHTLY_TAG);
+}
+
+#[test]
+fn idyllup_on_a_channel_it_has_no_build_of_follows_its_stable_releases() {
+    // No edge idyllup has been published: an Idyll on edge still brings the
+    // newest stable idyllup, rather than failing the update.
+    let fake = every_tool();
+    let mut h = Home::new("idyllup-edge-none");
+    set_channel(&h.home, Lang::Idyll, Channel::Edge).unwrap();
+    let out = h.run(&fake, |m| m.install_idyllup(None, false)).unwrap();
+    assert!(out.changed);
+    assert_eq!(out.tag, "v0.5.0");
+    assert!(h.said().contains("no edge build"), "{}", h.said());
+    assert_eq!(bin_idyllup(&h).as_deref(), Some("idyllup 0.5.0"));
+}
+
+#[test]
+fn idyllup_on_stable_and_one_asked_for_by_channel_are_as_they_were() {
+    let fake = every_tool();
+    fake.publish(Lang::Idyllup, crate::EDGE_TAG, Some(EDGE_A), false, |_| {});
+    fake.idyllup_saying(
+        crate::EDGE_TAG,
+        "idyllup 0.5.0 (edge 2026-12-12 8e4f814)",
+        "edge",
+    );
+    let mut h = Home::new("idyllup-stable");
+    let out = h.run(&fake, |m| m.install_idyllup(None, false)).unwrap();
+    assert_eq!(out.tag, "v0.5.0");
+    set_channel(&h.home, Lang::Idyll, Channel::Edge).unwrap();
+    let out = h
+        .run(&fake, |m| m.install_idyllup(Some("nightly"), false))
+        .unwrap();
+    assert_eq!(out.tag, NIGHTLY_TAG);
+}
+
+#[test]
 fn a_newer_nightly_idyllup_of_the_same_version_is_put_in_place() {
     // Every nightly of 0.5.0 says `idyllup 0.5.0`: it is the bytes that
     // tell one from the next.

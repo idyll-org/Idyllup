@@ -453,11 +453,43 @@ pub fn write_record(file: &Path, record: &Record) -> std::io::Result<()> {
     std::fs::write(file, text)
 }
 
+/// What this idyllup says of itself: `idyllup 0.1.4`, and from a nightly or
+/// edge build, which one, `idyllup 0.1.4 (edge 2027-01-02 abc1234)`, as the
+/// release workflow stamps it in (`IDYLLUP_CHANNEL`, `IDYLLUP_BUILD_DATE`,
+/// `IDYLLUP_COMMIT`). Every build of a channel says the same version; it is
+/// the day and the commit that tell one from the next.
+pub fn version() -> String {
+    version_line(
+        env!("CARGO_PKG_VERSION"),
+        option_env!("IDYLLUP_CHANNEL"),
+        option_env!("IDYLLUP_BUILD_DATE"),
+        option_env!("IDYLLUP_COMMIT"),
+    )
+}
+
+/// [`version`], from what it is made of. Only a nightly or an edge build
+/// with its day and commit says which it is: the version is the word after
+/// the name, where [`toolchains::number`] reads it, either way.
+pub fn version_line(
+    version: &str,
+    channel: Option<&str>,
+    date: Option<&str>,
+    commit: Option<&str>,
+) -> String {
+    match (channel, date, commit) {
+        (Some(ch @ ("nightly" | "edge")), Some(date), Some(commit)) => {
+            format!("idyllup {version} ({ch} {date} {commit})")
+        }
+        _ => format!("idyllup {version}"),
+    }
+}
+
 /// Which releases `idyllup update` follows, as rustup's channels: `stable`,
 /// the newest release with a version; `nightly`, the build of `master`
-/// published under the tag [`NIGHTLY_TAG`]; or `edge`, `master` with work not
-/// merged yet, published under the tag [`EDGE_TAG`]. In that order, the
-/// order the TUI lists them in.
+/// published under the tag [`NIGHTLY_TAG`] once a day; or `edge`, `master`
+/// each time it moves, published under the tag [`EDGE_TAG`]. In that order,
+/// the order the TUI lists them in. Each tool's repository publishes its
+/// own, idyllup's too: it follows the channel Idyll does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Channel {
     Stable,
@@ -469,9 +501,8 @@ pub enum Channel {
 /// does not.
 pub const NIGHTLY_TAG: &str = "nightly";
 
-/// The tag the edge build is published under: the branch `edge`, which is
-/// `master` and work not merged or reviewed yet. It moves, as the nightly's
-/// does. Its release is named as a nightly's is, `nightly <day> <commit>`, so
+/// The tag the edge build is published under: `master` (or `main`) as of
+/// its newest push. It moves, as the nightly's does. Its release is named as a nightly's is, `nightly <day> <commit>`, so
 /// that a idyllup that knows no edge can still tell one build of it from the
 /// next; it is the tag that says it is an edge build.
 pub const EDGE_TAG: &str = "edge";
@@ -2512,4 +2543,39 @@ pub(crate) fn skipped(why: &str) {
         .unwrap_or("a test")
         .to_string();
     let _ = writeln!(std::io::stderr(), "note: {test} checked nothing: {why}");
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn a_stable_build_says_its_version_and_a_channels_build_says_which() {
+        assert_eq!(version_line("0.1.4", None, None, None), "idyllup 0.1.4");
+        assert_eq!(
+            version_line("0.1.4", Some("edge"), Some("2027-01-02"), Some("abc1234")),
+            "idyllup 0.1.4 (edge 2027-01-02 abc1234)"
+        );
+        assert_eq!(
+            version_line(
+                "0.1.4",
+                Some("nightly"),
+                Some("2027-01-02"),
+                Some("abc1234")
+            ),
+            "idyllup 0.1.4 (nightly 2027-01-02 abc1234)"
+        );
+        // A stable release, or a build from a checkout, says no more.
+        assert_eq!(
+            version_line("0.1.4", Some("stable"), Some("2027-01-02"), Some("abc1234")),
+            "idyllup 0.1.4"
+        );
+        assert_eq!(
+            version_line("0.1.4", Some("dev"), None, None),
+            "idyllup 0.1.4"
+        );
+        // What idyllup reads of another's version is the word after its name.
+        let said = version_line("0.1.4", Some("edge"), Some("2027-01-02"), Some("abc1234"));
+        assert_eq!(said.split_whitespace().nth(1), Some("0.1.4"));
+    }
 }

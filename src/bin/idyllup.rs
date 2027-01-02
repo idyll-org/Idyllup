@@ -193,7 +193,7 @@ fn run_in(command: Command, opts: &Options) -> Result<(), String> {
             Ok(())
         }
         Command::Version => {
-            println!("idyllup {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", idyllup::version());
             Ok(())
         }
     }
@@ -1196,8 +1196,8 @@ fn help_text() -> String {
         out.push('\n');
     };
     say(&format!(
-        "idyllup {} — installs and updates Idyll, its tools and its runtimes",
-        env!("CARGO_PKG_VERSION")
+        "{} — installs and updates Idyll, its tools and its runtimes",
+        idyllup::version()
     ));
     say("");
     say("USAGE");
